@@ -891,8 +891,7 @@ target_compile_definitions(ovphysx PRIVATE
 target_link_libraries(ovphysx PRIVATE ${CARB_STATIC_LIBRARY} ${CARB_STATIC_PLUGIN_LIBS})
 target_link_libraries(ovphysx PRIVATE OvruntimePhysXCudaShim OvruntimePhysX OvruntimeCommon)
 
-# Reuse ovruntime's CUDA setup in this directory scope, including its Windows
-# nvcc command and architecture policy.
+# Modified for the HIP port: compile OvStageOutputCuda.cu with HIP instead of CUDA when PX_GPU_BACKEND=HIP.
 get_directory_property(CUDA_DIR DIRECTORY "${OVRUNTIME_DIR}" DEFINITION CUDA_DIR)
 set(OVRUNTIME_ROOT_DIR "${OVRUNTIME_DIR}")
 include("${OVRUNTIME_DIR}/cmake/CudaUtils.cmake")
@@ -902,13 +901,19 @@ ovruntime_target_add_cuda_sources(ovphysx
                  "${_OVPHYSX_PHYSX_INCLUDE_SOURCE}"
                  "${CARB_SDK_INCLUDE_DIR}"
 )
-target_include_directories(ovphysx SYSTEM PRIVATE "${CUDA_DIR}/include")
-set_target_properties(ovphysx PROPERTIES
-    CUDA_ARCHITECTURES "${OVRUNTIME_CUDA_ARCHITECTURES}"
-    CUDA_STANDARD 17
-    CUDA_STANDARD_REQUIRED ON
-    CUDA_VISIBILITY_PRESET hidden
-)
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    target_include_directories(ovphysx BEFORE PRIVATE "${PX_HIP_COMPAT_INCLUDE_DIR}")
+    target_compile_definitions(ovphysx PRIVATE PX_GPU_BACKEND_HIP=1 __HIP_PLATFORM_AMD__=1)
+    target_link_libraries(ovphysx PRIVATE hip::amdhip64)
+else()
+    target_include_directories(ovphysx SYSTEM PRIVATE "${CUDA_DIR}/include")
+    set_target_properties(ovphysx PROPERTIES
+        CUDA_ARCHITECTURES "${OVRUNTIME_CUDA_ARCHITECTURES}"
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+        CUDA_VISIBILITY_PRESET hidden
+    )
+endif()
 
 # OvruntimePhysX is a static archive. Its private external dependencies are
 # linked into the final owner binary, so ovphysx must provide the matching
@@ -925,17 +930,19 @@ target_link_directories(ovphysx PRIVATE
     "${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/physx/bin/${PHYSX_PLATFORM_BIN}/$<IF:$<CONFIG:Debug>,debug,checked>"
 )
 
-if(WIN32)
-    target_link_directories(ovphysx PRIVATE
-        "${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib/x64"
-    )
-else()
-    target_link_directories(ovphysx PRIVATE
-        "${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib64"
-    )
-    target_link_options(ovphysx PRIVATE
-        "-L${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib64/stubs"
-    )
+if(NOT PX_GPU_BACKEND STREQUAL "HIP")
+    if(WIN32)
+        target_link_directories(ovphysx PRIVATE
+            "${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib/x64"
+        )
+    else()
+        target_link_directories(ovphysx PRIVATE
+            "${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib64"
+        )
+        target_link_options(ovphysx PRIVATE
+            "-L${_OVPHYSX_OVRUNTIME_TARGET_DEPS}/cuda/lib64/stubs"
+        )
+    endif()
 endif()
 
 if(WIN32)

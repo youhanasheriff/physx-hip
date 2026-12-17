@@ -11,7 +11,8 @@
 #include <cfloat>
 #include <cmath>
 
-#if defined(__CUDACC__)
+// Modified for the HIP port: enable __host__ __device__ under HIP as well as CUDA.
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #    define OVPHYSX_OUTPUT_HOST_DEVICE __host__ __device__
 #else
 #    define OVPHYSX_OUTPUT_HOST_DEVICE

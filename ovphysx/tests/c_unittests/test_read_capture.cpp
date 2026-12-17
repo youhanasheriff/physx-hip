@@ -47,6 +47,22 @@ public:
     {
 #    if defined(_WIN32)
         m_library = LoadLibraryA("nvcuda.dll");
+#    elif defined(PX_GPU_BACKEND_HIP)
+        // Modified for the HIP port: load libamdhip64 and bind HIP stream-capture/graph entry points.
+        m_library = dlopen("libamdhip64.so", RTLD_NOW | RTLD_LOCAL);
+        if (!m_library)
+            m_library = dlopen("libamdhip64.so.7", RTLD_NOW | RTLD_LOCAL);
+        if (!m_library)
+            m_library = dlopen("libamdhip64.so.6", RTLD_NOW | RTLD_LOCAL);
+        if (!m_library)
+            return;
+        beginCapture = reinterpret_cast<BeginCapture>(symbol("hipStreamBeginCapture"));
+        endCapture = reinterpret_cast<EndCapture>(symbol("hipStreamEndCapture"));
+        instantiate = reinterpret_cast<Instantiate>(symbol("hipGraphInstantiateWithFlags"));
+        launch = reinterpret_cast<Launch>(symbol("hipGraphLaunch"));
+        destroyExec = reinterpret_cast<Destroy>(symbol("hipGraphExecDestroy"));
+        destroyGraph = reinterpret_cast<Destroy>(symbol("hipGraphDestroy"));
+        return;
 #    else
         m_library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
 #    endif

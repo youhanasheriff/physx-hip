@@ -29,12 +29,18 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #endif
+// Unify HIP's opaque stream/event struct tags with CUDA's CUstream_st / CUevent_st so
+// CUstream == cudaStream_t == hipStream_t across PhysX, ovphysx C++ and HIP .cu files.
+#define ihipStream_t CUstream_st
+#define ihipEvent_t CUevent_st
 // HIP's vector types are kept out of the way; see PxHipVectorTypes.h.
 #include "PxHipVectorRename.h"
 #include <hip/hip_runtime_api.h>
 #include <hip/driver_types.h>
 #include <hip/texture_types.h>
 #include "PxHipVectorUnrename.h"
+#undef ihipStream_t
+#undef ihipEvent_t
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,14 +340,31 @@ namespace pxhip
 	}
 #endif
 }
-inline CUresult cuInit(unsigned int flags) { (void)pxhip::configureRuntime(); return hipInit(flags); }
-inline CUresult cuDriverGetVersion(int* version) { (void)pxhip::configureRuntime(); return hipDriverGetVersion(version); }
+namespace pxhip
+{
+	// In CUDA, driver API calls (cu*) never modify the runtime API sticky error (cudaGetLastError).
+	// In HIP both layers share one per-thread last-error slot; preserve a clean runtime slot across
+	// failing driver calls so expected driver errors (such as cuModuleGetFunction probing optional
+	// kernels or cuCtxPopCurrent on an empty stack) do not poison subsequent cudaGetLastError checks.
+	template <typename Fn>
+	inline CUresult driverCall(Fn&& fn)
+	{
+		const hipError_t prev = hipPeekAtLastError();
+		const hipError_t r = fn();
+		if (r != hipSuccess && prev == hipSuccess)
+			(void)hipGetLastError();
+		return r;
+	}
+}
 
-inline CUresult cuDeviceGet(CUdevice* device, int ordinal) { return hipDeviceGet(device, ordinal); }
-inline CUresult cuDeviceGetCount(int* count) { return hipGetDeviceCount(count); }
-inline CUresult cuDeviceGetName(char* name, int len, CUdevice device) { return hipDeviceGetName(name, len, device); }
-inline CUresult cuDeviceGetAttribute(int* value, CUdevice_attribute attribute, CUdevice device) { return hipDeviceGetAttribute(value, attribute, device); }
-inline CUresult cuDeviceTotalMem(size_t* bytes, CUdevice device) { return hipDeviceTotalMem(bytes, device); }
+inline CUresult cuInit(unsigned int flags) { (void)pxhip::configureRuntime(); return pxhip::driverCall([&]() { return hipInit(flags); }); }
+inline CUresult cuDriverGetVersion(int* version) { (void)pxhip::configureRuntime(); return pxhip::driverCall([&]() { return hipDriverGetVersion(version); }); }
+
+inline CUresult cuDeviceGet(CUdevice* device, int ordinal) { return pxhip::driverCall([&]() { return hipDeviceGet(device, ordinal); }); }
+inline CUresult cuDeviceGetCount(int* count) { return pxhip::driverCall([&]() { return hipGetDeviceCount(count); }); }
+inline CUresult cuDeviceGetName(char* name, int len, CUdevice device) { return pxhip::driverCall([&]() { return hipDeviceGetName(name, len, device); }); }
+inline CUresult cuDeviceGetAttribute(int* value, CUdevice_attribute attribute, CUdevice device) { return pxhip::driverCall([&]() { return hipDeviceGetAttribute(value, attribute, device); }); }
+inline CUresult cuDeviceTotalMem(size_t* bytes, CUdevice device) { return pxhip::driverCall([&]() { return hipDeviceTotalMem(bytes, device); }); }
 
 // HIP's context functions are deprecated but functional: a context stands for a device,
 // and push/pop select the calling thread's current device, which is how PhysX uses them.
@@ -352,93 +375,100 @@ inline CUresult cuDeviceTotalMem(size_t* bytes, CUdevice device) { return hipDev
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
-inline CUresult cuCtxCreate(CUcontext* ctx, unsigned int /*flags*/, CUdevice device) { return hipCtxCreate(reinterpret_cast<hipCtx_t*>(ctx), 0, device); }
-inline CUresult cuCtxDestroy(CUcontext ctx) { return hipCtxDestroy(pxhip::ctx(ctx)); }
-inline CUresult cuCtxPushCurrent(CUcontext ctx) { return hipCtxPushCurrent(pxhip::ctx(ctx)); }
-inline CUresult cuCtxPopCurrent(CUcontext* ctx) { return hipCtxPopCurrent(reinterpret_cast<hipCtx_t*>(ctx)); }
-inline CUresult cuCtxGetDevice(CUdevice* device) { return hipCtxGetDevice(device); }
-inline CUresult cuCtxSynchronize() { return hipCtxSynchronize(); }
+inline CUresult cuCtxCreate(CUcontext* ctx, unsigned int /*flags*/, CUdevice device) { return pxhip::driverCall([&]() { return hipCtxCreate(reinterpret_cast<hipCtx_t*>(ctx), 0, device); }); }
+inline CUresult cuCtxDestroy(CUcontext ctx) { return pxhip::driverCall([&]() { return hipCtxDestroy(pxhip::ctx(ctx)); }); }
+inline CUresult cuCtxPushCurrent(CUcontext ctx) { return pxhip::driverCall([&]() { return hipCtxPushCurrent(pxhip::ctx(ctx)); }); }
+inline CUresult cuCtxPopCurrent(CUcontext* ctx) { return pxhip::driverCall([&]() { return hipCtxPopCurrent(reinterpret_cast<hipCtx_t*>(ctx)); }); }
+inline CUresult cuCtxGetDevice(CUdevice* device) { return pxhip::driverCall([&]() { return hipCtxGetDevice(device); }); }
+// hipCtxSynchronize returns hipErrorNotSupported on ROCm 7.1; synchronize the active device instead.
+inline CUresult cuCtxSynchronize() { return pxhip::driverCall([&]() { return hipDeviceSynchronize(); }); }
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-inline CUresult cuCtxGetStreamPriorityRange(int* leastPriority, int* greatestPriority) { return hipDeviceGetStreamPriorityRange(leastPriority, greatestPriority); }
+inline CUresult cuCtxGetStreamPriorityRange(int* leastPriority, int* greatestPriority) { return pxhip::driverCall([&]() { return hipDeviceGetStreamPriorityRange(leastPriority, greatestPriority); }); }
 
-inline CUresult cuMemGetInfo(size_t* freeBytes, size_t* totalBytes) { return hipMemGetInfo(freeBytes, totalBytes); }
+inline CUresult cuMemGetInfo(size_t* freeBytes, size_t* totalBytes) { return pxhip::driverCall([&]() { return hipMemGetInfo(freeBytes, totalBytes); }); }
 inline CUresult cuMemAlloc(CUdeviceptr* dptr, size_t bytes)
 {
-	void* p = NULL;
-	const CUresult r = hipMalloc(&p, bytes);
-	*dptr = reinterpret_cast<CUdeviceptr>(p);
-	return r;
+	return pxhip::driverCall([&]() {
+		void* p = NULL;
+		const CUresult r = hipMalloc(&p, bytes);
+		*dptr = reinterpret_cast<CUdeviceptr>(p);
+		return r;
+	});
 }
-inline CUresult cuMemFree(CUdeviceptr dptr) { return hipFree(pxhip::ptr(dptr)); }
+inline CUresult cuMemFree(CUdeviceptr dptr) { return pxhip::driverCall([&]() { return hipFree(pxhip::ptr(dptr)); }); }
 // The CU_MEMHOSTALLOC_* flag values equal HIP's hipHostMalloc* flag values.
-inline CUresult cuMemHostAlloc(void** pp, size_t bytes, unsigned int flags) { return hipHostMalloc(pp, bytes, flags); }
-inline CUresult cuMemFreeHost(void* p) { return hipHostFree(p); }
+inline CUresult cuMemHostAlloc(void** pp, size_t bytes, unsigned int flags) { return pxhip::driverCall([&]() { return hipHostMalloc(pp, bytes, flags); }); }
+inline CUresult cuMemFreeHost(void* p) { return pxhip::driverCall([&]() { return hipHostFree(p); }); }
 inline CUresult cuMemHostGetDevicePointer(CUdeviceptr* dptr, void* p, unsigned int flags)
 {
-	void* d = NULL;
-	const CUresult r = hipHostGetDevicePointer(&d, p, flags);
-	*dptr = reinterpret_cast<CUdeviceptr>(d);
-	return r;
+	return pxhip::driverCall([&]() {
+		void* d = NULL;
+		const CUresult r = hipHostGetDevicePointer(&d, p, flags);
+		*dptr = reinterpret_cast<CUdeviceptr>(d);
+		return r;
+	});
 }
 
 inline CUresult cuModuleLoadDataEx(CUmodule* module, const void* image, unsigned int numOptions, CUjit_option* options, void** optionValues)
 {
-	return hipModuleLoadDataEx(reinterpret_cast<hipModule_t*>(module), image, numOptions, options, optionValues);
+	return pxhip::driverCall([&]() { return hipModuleLoadDataEx(reinterpret_cast<hipModule_t*>(module), image, numOptions, options, optionValues); });
 }
-inline CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name) { return hipModuleGetFunction(reinterpret_cast<hipFunction_t*>(function), pxhip::mod(module), name); }
-inline CUresult cuModuleUnload(CUmodule module) { return hipModuleUnload(pxhip::mod(module)); }
+inline CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name) { return pxhip::driverCall([&]() { return hipModuleGetFunction(reinterpret_cast<hipFunction_t*>(function), pxhip::mod(module), name); }); }
+inline CUresult cuModuleUnload(CUmodule module) { return pxhip::driverCall([&]() { return hipModuleUnload(pxhip::mod(module)); }); }
 
-inline CUresult cuStreamCreate(CUstream* stream, unsigned int flags) { return hipStreamCreateWithFlags(reinterpret_cast<hipStream_t*>(stream), flags); }
-inline CUresult cuStreamCreateWithPriority(CUstream* stream, unsigned int flags, int priority) { return hipStreamCreateWithPriority(reinterpret_cast<hipStream_t*>(stream), flags, priority); }
-inline CUresult cuStreamDestroy(CUstream stream) { return hipStreamDestroy(pxhip::stream(stream)); }
-inline CUresult cuStreamQuery(CUstream stream) { return hipStreamQuery(pxhip::stream(stream)); }
-inline CUresult cuStreamSynchronize(CUstream stream) { return hipStreamSynchronize(pxhip::stream(stream)); }
-inline CUresult cuStreamWaitEvent(CUstream stream, CUevent event, unsigned int flags) { return hipStreamWaitEvent(pxhip::stream(stream), pxhip::event(event), flags); }
+inline CUresult cuStreamCreate(CUstream* stream, unsigned int flags) { return pxhip::driverCall([&]() { return hipStreamCreateWithFlags(reinterpret_cast<hipStream_t*>(stream), flags); }); }
+inline CUresult cuStreamCreateWithPriority(CUstream* stream, unsigned int flags, int priority) { return pxhip::driverCall([&]() { return hipStreamCreateWithPriority(reinterpret_cast<hipStream_t*>(stream), flags, priority); }); }
+inline CUresult cuStreamDestroy(CUstream stream) { return pxhip::driverCall([&]() { return hipStreamDestroy(pxhip::stream(stream)); }); }
+inline CUresult cuStreamQuery(CUstream stream) { return pxhip::driverCall([&]() { return hipStreamQuery(pxhip::stream(stream)); }); }
+inline CUresult cuStreamSynchronize(CUstream stream) { return pxhip::driverCall([&]() { return hipStreamSynchronize(pxhip::stream(stream)); }); }
+inline CUresult cuStreamWaitEvent(CUstream stream, CUevent event, unsigned int flags) { return pxhip::driverCall([&]() { return hipStreamWaitEvent(pxhip::stream(stream), pxhip::event(event), flags); }); }
 
-inline CUresult cuEventCreate(CUevent* event, unsigned int flags) { return hipEventCreateWithFlags(reinterpret_cast<hipEvent_t*>(event), flags); }
-inline CUresult cuEventRecord(CUevent event, CUstream stream) { return hipEventRecord(pxhip::event(event), pxhip::stream(stream)); }
-inline CUresult cuEventQuery(CUevent event) { return hipEventQuery(pxhip::event(event)); }
-inline CUresult cuEventSynchronize(CUevent event) { return hipEventSynchronize(pxhip::event(event)); }
-inline CUresult cuEventDestroy(CUevent event) { return hipEventDestroy(pxhip::event(event)); }
+inline CUresult cuEventCreate(CUevent* event, unsigned int flags) { return pxhip::driverCall([&]() { return hipEventCreateWithFlags(reinterpret_cast<hipEvent_t*>(event), flags); }); }
+inline CUresult cuEventRecord(CUevent event, CUstream stream) { return pxhip::driverCall([&]() { return hipEventRecord(pxhip::event(event), pxhip::stream(stream)); }); }
+inline CUresult cuEventQuery(CUevent event) { return pxhip::driverCall([&]() { return hipEventQuery(pxhip::event(event)); }); }
+inline CUresult cuEventSynchronize(CUevent event) { return pxhip::driverCall([&]() { return hipEventSynchronize(pxhip::event(event)); }); }
+inline CUresult cuEventDestroy(CUevent event) { return pxhip::driverCall([&]() { return hipEventDestroy(pxhip::event(event)); }); }
 
 inline CUresult cuLaunchKernel(CUfunction f, unsigned int gridX, unsigned int gridY, unsigned int gridZ,
 	unsigned int blockX, unsigned int blockY, unsigned int blockZ, unsigned int sharedMemBytes,
 	CUstream stream, void** kernelParams, void** extra)
 {
-	return hipModuleLaunchKernel(pxhip::fn(f), gridX, gridY, gridZ, blockX, blockY, blockZ, sharedMemBytes, pxhip::stream(stream), kernelParams, extra);
+	return pxhip::driverCall([&]() { return hipModuleLaunchKernel(pxhip::fn(f), gridX, gridY, gridZ, blockX, blockY, blockZ, sharedMemBytes, pxhip::stream(stream), kernelParams, extra); });
 }
 
-inline CUresult cuMemcpyDtoH(void* dst, CUdeviceptr src, size_t bytes) { return hipMemcpyDtoH(dst, pxhip::ptr(src), bytes); }
-inline CUresult cuMemcpyDtoHAsync(void* dst, CUdeviceptr src, size_t bytes, CUstream stream) { return hipMemcpyDtoHAsync(dst, pxhip::ptr(src), bytes, pxhip::stream(stream)); }
-inline CUresult cuMemcpyHtoD(CUdeviceptr dst, const void* src, size_t bytes) { return hipMemcpyHtoD(pxhip::ptr(dst), const_cast<void*>(src), bytes); }
-inline CUresult cuMemcpyHtoDAsync(CUdeviceptr dst, const void* src, size_t bytes, CUstream stream) { return hipMemcpyHtoDAsync(pxhip::ptr(dst), const_cast<void*>(src), bytes, pxhip::stream(stream)); }
-inline CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, size_t bytes) { return hipMemcpyDtoD(pxhip::ptr(dst), pxhip::ptr(src), bytes); }
-inline CUresult cuMemcpyDtoDAsync(CUdeviceptr dst, CUdeviceptr src, size_t bytes, CUstream stream) { return hipMemcpyDtoDAsync(pxhip::ptr(dst), pxhip::ptr(src), bytes, pxhip::stream(stream)); }
+inline CUresult cuMemcpyDtoH(void* dst, CUdeviceptr src, size_t bytes) { return pxhip::driverCall([&]() { return hipMemcpyDtoH(dst, pxhip::ptr(src), bytes); }); }
+inline CUresult cuMemcpyDtoHAsync(void* dst, CUdeviceptr src, size_t bytes, CUstream stream) { return pxhip::driverCall([&]() { return hipMemcpyDtoHAsync(dst, pxhip::ptr(src), bytes, pxhip::stream(stream)); }); }
+inline CUresult cuMemcpyHtoD(CUdeviceptr dst, const void* src, size_t bytes) { return pxhip::driverCall([&]() { return hipMemcpyHtoD(pxhip::ptr(dst), const_cast<void*>(src), bytes); }); }
+inline CUresult cuMemcpyHtoDAsync(CUdeviceptr dst, const void* src, size_t bytes, CUstream stream) { return pxhip::driverCall([&]() { return hipMemcpyHtoDAsync(pxhip::ptr(dst), const_cast<void*>(src), bytes, pxhip::stream(stream)); }); }
+inline CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, size_t bytes) { return pxhip::driverCall([&]() { return hipMemcpyDtoD(pxhip::ptr(dst), pxhip::ptr(src), bytes); }); }
+inline CUresult cuMemcpyDtoDAsync(CUdeviceptr dst, CUdeviceptr src, size_t bytes, CUstream stream) { return pxhip::driverCall([&]() { return hipMemcpyDtoDAsync(pxhip::ptr(dst), pxhip::ptr(src), bytes, pxhip::stream(stream)); }); }
 // PhysX only copies between contexts of the same device, which is a device-to-device copy.
-inline CUresult cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext, CUdeviceptr src, CUcontext, size_t bytes, CUstream stream) { return hipMemcpyDtoDAsync(pxhip::ptr(dst), pxhip::ptr(src), bytes, pxhip::stream(stream)); }
+inline CUresult cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext, CUdeviceptr src, CUcontext, size_t bytes, CUstream stream) { return pxhip::driverCall([&]() { return hipMemcpyDtoDAsync(pxhip::ptr(dst), pxhip::ptr(src), bytes, pxhip::stream(stream)); }); }
 
-inline CUresult cuMemsetD8(CUdeviceptr dst, unsigned char value, size_t count) { return hipMemsetD8(pxhip::ptr(dst), value, count); }
-inline CUresult cuMemsetD16(CUdeviceptr dst, unsigned short value, size_t count) { return hipMemsetD16(pxhip::ptr(dst), value, count); }
-inline CUresult cuMemsetD32(CUdeviceptr dst, unsigned int value, size_t count) { return hipMemsetD32(pxhip::ptr(dst), int(value), count); }
-inline CUresult cuMemsetD8Async(CUdeviceptr dst, unsigned char value, size_t count, CUstream stream) { return hipMemsetD8Async(pxhip::ptr(dst), value, count, pxhip::stream(stream)); }
-inline CUresult cuMemsetD32Async(CUdeviceptr dst, unsigned int value, size_t count, CUstream stream) { return hipMemsetD32Async(pxhip::ptr(dst), int(value), count, pxhip::stream(stream)); }
+inline CUresult cuMemsetD8(CUdeviceptr dst, unsigned char value, size_t count) { return pxhip::driverCall([&]() { return hipMemsetD8(pxhip::ptr(dst), value, count); }); }
+inline CUresult cuMemsetD16(CUdeviceptr dst, unsigned short value, size_t count) { return pxhip::driverCall([&]() { return hipMemsetD16(pxhip::ptr(dst), value, count); }); }
+inline CUresult cuMemsetD32(CUdeviceptr dst, unsigned int value, size_t count) { return pxhip::driverCall([&]() { return hipMemsetD32(pxhip::ptr(dst), int(value), count); }); }
+inline CUresult cuMemsetD8Async(CUdeviceptr dst, unsigned char value, size_t count, CUstream stream) { return pxhip::driverCall([&]() { return hipMemsetD8Async(pxhip::ptr(dst), value, count, pxhip::stream(stream)); }); }
+inline CUresult cuMemsetD32Async(CUdeviceptr dst, unsigned int value, size_t count, CUstream stream) { return pxhip::driverCall([&]() { return hipMemsetD32Async(pxhip::ptr(dst), int(value), count, pxhip::stream(stream)); }); }
 
-inline CUresult cuArray3DCreate(CUarray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc) { return hipArray3DCreate(array, desc); }
-inline CUresult cuArrayDestroy(CUarray array) { return hipArrayDestroy(array); }
-inline CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D* copy, CUstream stream) { return hipDrvMemcpy3DAsync(copy, pxhip::stream(stream)); }
+inline CUresult cuArray3DCreate(CUarray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc) { return pxhip::driverCall([&]() { return hipArray3DCreate(array, desc); }); }
+inline CUresult cuArrayDestroy(CUarray array) { return pxhip::driverCall([&]() { return hipArrayDestroy(array); }); }
+inline CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D* copy, CUstream stream) { return pxhip::driverCall([&]() { return hipDrvMemcpy3DAsync(copy, pxhip::stream(stream)); }); }
 inline CUresult cuTexObjectCreate(CUtexObject* texture, const CUDA_RESOURCE_DESC* resDesc, const CUDA_TEXTURE_DESC* texDesc, const void* /*resViewDesc*/)
 {
-	return hipTexObjectCreate(texture, resDesc, texDesc, NULL);
+	return pxhip::driverCall([&]() { return hipTexObjectCreate(texture, resDesc, texDesc, NULL); });
 }
-inline CUresult cuTexObjectDestroy(CUtexObject texture) { return hipTexObjectDestroy(texture); }
+inline CUresult cuTexObjectDestroy(CUtexObject texture) { return pxhip::driverCall([&]() { return hipTexObjectDestroy(texture); }); }
 
 inline CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, CUfunction f, int blockSize, size_t dynamicSMemSize)
 {
-	return hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(numBlocks, pxhip::fn(f), blockSize, dynamicSMemSize);
+	return pxhip::driverCall([&]() { return hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(numBlocks, pxhip::fn(f), blockSize, dynamicSMemSize); });
 }
+
+#include "PxHipRuntimeCompat.h"
 
 #endif // PX_HIP_HOST_H

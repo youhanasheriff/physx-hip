@@ -17,7 +17,8 @@
 // No pxr: this is included from a .cu and USD headers do not build under nvcc. PhysX foundation math
 // is PX_CUDA_CALLABLE throughout, including operator*, and ADR-0001 section 8 puts internal math on it.
 
-#if defined(__CUDACC__)
+// Modified for the HIP port: enable __host__ __device__ under HIP as well as CUDA.
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #    define OVX_INSTANCER_HD __host__ __device__
 #else
 #    define OVX_INSTANCER_HD

@@ -488,8 +488,10 @@ else()
     endif()
 endif()
 
-# --- CUDA for the tensor plugin ---
-if(DEFINED CUDA_DIR)
+# Modified for the HIP port: link hip::amdhip64 instead of CUDA under HIP.
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    target_link_libraries(OvruntimePhysX PRIVATE hip::amdhip64)
+elseif(DEFINED CUDA_DIR)
     if(WIN32)
         target_link_libraries(OvruntimePhysX PRIVATE cudart_static)
     else()

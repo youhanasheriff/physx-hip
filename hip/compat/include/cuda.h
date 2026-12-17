@@ -10,7 +10,9 @@
 #ifndef PX_HIP_COMPAT_CUDA_H
 #define PX_HIP_COMPAT_CUDA_H
 
-#if defined(__HIPCC__)
+#if defined(PX_HIP_OVPHYSX_CU)
+#include "PxHipOvPhysx.h"
+#elif defined(__HIPCC__)
 #include "PxHipDevice.h"
 #else
 #include "PxHipHost.h"

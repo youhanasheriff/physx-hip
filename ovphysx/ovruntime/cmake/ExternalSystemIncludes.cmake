@@ -78,8 +78,11 @@ function(ovruntime_add_external_system_includes _target)
         endif()
     endif()
 
-    # CUDA
-    if(DEFINED CUDA_DIR)
+    # Modified for the HIP port: expose HIP CUDA-compat headers ahead of system paths when PX_GPU_BACKEND=HIP.
+    if(PX_GPU_BACKEND STREQUAL "HIP")
+        target_include_directories(${_target} BEFORE PRIVATE "${PX_HIP_COMPAT_INCLUDE_DIR}")
+        target_compile_definitions(${_target} PRIVATE PX_GPU_BACKEND_HIP=1 __HIP_PLATFORM_AMD__=1 THRUST_DEVICE_SYSTEM=THRUST_DEVICE_SYSTEM_HIP)
+    elseif(DEFINED CUDA_DIR)
         list(APPEND _SYSTEM_DIRS "${CUDA_DIR}/include")
     endif()
 

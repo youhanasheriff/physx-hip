@@ -7,6 +7,70 @@ if(DEFINED _OVRUNTIME_CUDA_UTILS_INCLUDED)
 endif()
 set(_OVRUNTIME_CUDA_UTILS_INCLUDED 1)
 
+# Modified for the HIP port: compile ovphysx .cu sources as host+device HIP objects when PX_GPU_BACKEND=HIP.
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    if(NOT TARGET hip::amdhip64)
+        find_package(hip REQUIRED CONFIG)
+    endif()
+    function(ovruntime_target_add_cuda_sources _target)
+        cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDE_DIRS" ${ARGN})
+
+        set(_std_incs
+            "${PX_HIP_COMPAT_INCLUDE_DIR}"
+            "${OVRUNTIME_ROOT_DIR}/include"
+            "${OVRUNTIME_ROOT_DIR}/include/private"
+            "${OVRUNTIME_ROOT_DIR}/source/common/include"
+            "${OVRUNTIME_ROOT_DIR}/source/omni.physx.foundation/plugins"
+            "${OVRUNTIME_ROOT_DIR}/_build/generated"
+        )
+        if(DEFINED CARB_SDK_DIR)
+            list(APPEND _std_incs "${CARB_SDK_DIR}/include")
+        endif()
+        if(DEFINED PHYSX_ROOT_DIR AND EXISTS "${PHYSX_ROOT_DIR}/include")
+            list(APPEND _std_incs "${PHYSX_ROOT_DIR}/include")
+        elseif(DEFINED PHYSX_SDK_DIR AND EXISTS "${PHYSX_SDK_DIR}/include")
+            list(APPEND _std_incs "${PHYSX_SDK_DIR}/include")
+        endif()
+        if(DEFINED OVRUNTIME_DEPS_DIR AND EXISTS "${OVRUNTIME_DEPS_DIR}/include")
+            list(APPEND _std_incs "${OVRUNTIME_DEPS_DIR}/include")
+        endif()
+        if(EXISTS "${OVRUNTIME_ROOT_DIR}/_build/target-deps/gsl/include")
+            list(APPEND _std_incs "${OVRUNTIME_ROOT_DIR}/_build/target-deps/gsl/include")
+        endif()
+
+        set(_inc_flags "")
+        foreach(_dir IN LISTS _std_incs ARG_INCLUDE_DIRS)
+            list(APPEND _inc_flags "-I${_dir}")
+        endforeach()
+
+        foreach(_cu IN LISTS ARG_SOURCES)
+            get_filename_component(_cu_name "${_cu}" NAME_WE)
+            set(_obj "${CMAKE_CURRENT_BINARY_DIR}/${_cu_name}_hip.o")
+            add_custom_command(
+                OUTPUT "${_obj}"
+                COMMAND "${PX_HIP_CLANG}"
+                    -x hip ${PX_HIP_ARCH_FLAGS} -mno-wavefrontsize64
+                    -std=c++17 -fPIC -fexceptions -frtti -fvisibility=hidden -w
+                    -DPX_HIP_OVPHYSX_CU=1 -DPX_GPU_BACKEND_HIP=1 -D__HIP_PLATFORM_AMD__=1
+                    -DPX_PHYSX_STATIC_LIB=1 -DOMNI_PHYSX_OVX_STATIC=1 -DCARB_STATIC_PLUGIN_BUILD=1
+                    "$<$<CONFIG:Debug>:-O0;-g>"
+                    "$<$<NOT:$<CONFIG:Debug>>:-O2;-DNDEBUG>"
+                    ${_inc_flags}
+                    -include PxHipOvPhysx.h
+                    -Xclang -dependency-file -Xclang "${_obj}.d" -Xclang -MT -Xclang "${_obj}"
+                    -c "${_cu}" -o "${_obj}"
+                DEPENDS "${_cu}" "${PX_HIP_COMPAT_INCLUDE_DIR}/PxHipOvPhysx.h" "${PX_HIP_COMPAT_INCLUDE_DIR}/PxHipRuntimeCompat.h"
+                DEPFILE "${_obj}.d"
+                COMMENT "Compiling HIP (ovphysx): ${_cu_name}.cu"
+                COMMAND_EXPAND_LISTS VERBATIM
+            )
+            target_sources(${_target} PRIVATE "${_obj}")
+        endforeach()
+        target_link_libraries(${_target} PRIVATE hip::amdhip64)
+    endfunction()
+    return()
+endif()
+
 if(NOT DEFINED CUDA_DIR)
     message(WARNING "CudaUtils: CUDA_DIR not set — CUDA targets will not build correctly")
     return()

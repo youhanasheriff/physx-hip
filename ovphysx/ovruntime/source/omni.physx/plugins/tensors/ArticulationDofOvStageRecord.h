@@ -15,7 +15,8 @@
 
 // The gather that consumes these records runs on both devices, and the device one is compiled by
 // nvcc, so everything below has to be callable from a kernel.
-#if defined(__CUDACC__)
+// Modified for the HIP port: enable __host__ __device__ under HIP as well as CUDA.
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #    define OVX_DOF_HD __host__ __device__
 #else
 #    define OVX_DOF_HD

@@ -108,6 +108,10 @@ if(OVPHYSX_ENABLE_GPU_TESTS)
 else()
     target_compile_definitions(c_unittests PRIVATE OVPHYSX_ENABLE_GPU_TESTS=0)
 endif()
+# Modified for the HIP port: expose PX_GPU_BACKEND_HIP to test helpers that dlopen the GPU driver.
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    target_compile_definitions(c_unittests PRIVATE PX_GPU_BACKEND_HIP=1)
+endif()
 
 # Whether the PhysXGpu module the tests load contains the DirectGPU debug-viz
 # features (friction-anchor emission and the contact scope gate). Either the

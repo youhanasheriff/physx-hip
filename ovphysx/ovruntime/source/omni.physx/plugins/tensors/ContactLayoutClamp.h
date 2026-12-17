@@ -17,7 +17,8 @@
 //
 // No pxr and no PhysX includes: this header is pulled into a .cu.
 
-#if defined(__CUDACC__)
+// Modified for the HIP port: enable __host__ __device__ under HIP as well as CUDA.
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #    define OVX_CONTACT_LAYOUT_HD __host__ __device__
 #else
 #    define OVX_CONTACT_LAYOUT_HD

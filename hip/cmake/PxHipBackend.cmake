@@ -16,7 +16,8 @@
 #   px_hip_add_kernels(<target> <file.cu>...) compile, embed and register kernels for <target>
 
 GET_FILENAME_COMPONENT(PX_HIP_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-SET(PX_HIP_COMPAT_INCLUDE_DIR "${PX_HIP_ROOT}/compat/include")
+SET(PX_HIP_ROOT "${PX_HIP_ROOT}" CACHE INTERNAL "HIP port root directory")
+SET(PX_HIP_COMPAT_INCLUDE_DIR "${PX_HIP_ROOT}/compat/include" CACHE INTERNAL "HIP CUDA-compat include directory")
 
 FIND_PACKAGE(hip REQUIRED CONFIG)
 
@@ -58,6 +59,7 @@ FOREACH(_arch ${_px_hip_arch_list})
 	ENDIF()
 	LIST(APPEND _px_hip_arch_flags "--offload-arch=${_arch}")
 ENDFOREACH()
+SET(PX_HIP_ARCH_FLAGS ${_px_hip_arch_flags} CACHE INTERNAL "Per-arch --offload-arch flags for HIP")
 STRING(REPLACE ";" "," _px_hip_arch_csv "${_px_hip_arch_list}")
 MESSAGE(STATUS "PhysX GPU backend: HIP ${hip_VERSION}, device compiler ${PX_HIP_CLANG}, architectures ${_px_hip_arch_csv}")
 
@@ -68,6 +70,7 @@ FIND_PROGRAM(PX_HIP_LLVM_CONFIG llvm-config HINTS "${_px_hip_clang_bin}" NO_DEFA
 EXECUTE_PROCESS(COMMAND ${PX_HIP_LLVM_CONFIG} --cxxflags OUTPUT_VARIABLE _px_llvm_cxxflags OUTPUT_STRIP_TRAILING_WHITESPACE)
 SEPARATE_ARGUMENTS(_px_llvm_cxxflags)
 SET(PX_HIP_PTX_PLUGIN "${CMAKE_BINARY_DIR}/hip_tools/libPxPtxSemantics.so" CACHE INTERNAL "PTX semantics pass plugin")
+IF(NOT TARGET PxPtxSemanticsPlugin)
 ADD_CUSTOM_COMMAND(
 	OUTPUT "${PX_HIP_PTX_PLUGIN}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/hip_tools"
@@ -77,6 +80,7 @@ ADD_CUSTOM_COMMAND(
 	VERBATIM
 )
 ADD_CUSTOM_TARGET(PxPtxSemanticsPlugin DEPENDS "${PX_HIP_PTX_PLUGIN}")
+ENDIF()
 
 # nvcc's -use_fast_math contracts multiply-adds and relaxes division and square root, but
 # does not assume finite maths; clang's -ffast-math would, and PhysX tests for NaN and

@@ -105,8 +105,15 @@ if(NOT DEFINED USD_DIR)
     endif()
 endif()
 
-# Find CUDA (pulled via packman)
-if(NOT DEFINED CUDA_DIR)
+# Modified for the HIP port: allow selecting HIP instead of CUDA for ovruntime and PhysX.
+set(PX_GPU_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA or HIP")
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    get_filename_component(PX_HIP_ROOT "${OVRUNTIME_ROOT_DIR}/../../hip" ABSOLUTE)
+    include("${PX_HIP_ROOT}/cmake/PxHipBackend.cmake")
+    unset(CUDA_DIR CACHE)
+    unset(CUDA_DIR)
+elseif(NOT DEFINED CUDA_DIR)
+    # Find CUDA (pulled via packman)
     if(EXISTS "${OVRUNTIME_TARGET_DEPS}/cuda")
         set(CUDA_DIR "${OVRUNTIME_TARGET_DEPS}/cuda")
         message(STATUS "Found CUDA: ${CUDA_DIR}")
@@ -232,8 +239,10 @@ endif()
 # dangerous categories (-Wuninitialized, -Wmaybe-uninitialized, -Wnarrowing, etc.)
 # are intentionally kept enabled.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # Warnings as errors (C/CXX only — nvcc does not understand GCC warning flags)
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Werror>)
+    # Modified for the HIP port: respect OVPHYSX_WARNINGS_AS_ERRORS on newer host compilers (e.g. GCC 15).
+    if(NOT DEFINED OVPHYSX_WARNINGS_AS_ERRORS OR OVPHYSX_WARNINGS_AS_ERRORS)
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Werror>)
+    endif()
     # Suppress specific warning categories that are too noisy to fix across the
     # codebase right now.  Guarded with COMPILE_LANGUAGE so nvcc is not affected.
     add_compile_options(

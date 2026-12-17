@@ -68,15 +68,18 @@ if(MSVC)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # GCC/Clang compiler flags. The COMPILE_LANGUAGE:C,CXX guard keeps them away
     # from nvcc, which does not understand GCC warning flags.
+    # Modified for the HIP port: respect OVPHYSX_WARNINGS_AS_ERRORS on newer host compilers (e.g. GCC 15).
     add_compile_options(
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wall>
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wextra>
-        $<$<COMPILE_LANGUAGE:C,CXX>:-Werror>
         $<$<COMPILE_LANGUAGE:C,CXX>:-fvisibility=hidden>
         # ovruntime is statically linked into ovphysx; its release objects need
         # DWARF too so the final library's symbols resolve runtime source lines.
         $<$<COMPILE_LANGUAGE:C,CXX>:-g>
     )
+    if(NOT DEFINED OVPHYSX_WARNINGS_AS_ERRORS OR OVPHYSX_WARNINGS_AS_ERRORS)
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Werror>)
+    endif()
 endif()
 
 # Optimization flags (CRT handled by NvidiaBuildOptions via CMAKE_MSVC_RUNTIME_LIBRARY)

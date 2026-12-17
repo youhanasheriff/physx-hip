@@ -781,6 +781,28 @@ struct CudaDriver
         auto symbol = [library](const char* name) {
             return library ? reinterpret_cast<void*>(GetProcAddress(library, name)) : nullptr;
         };
+#elif defined(PX_GPU_BACKEND_HIP)
+        // Modified for the HIP port: load libamdhip64 and bind HIP graph/context entry points.
+        void* library = dlopen("libamdhip64.so", RTLD_NOW | RTLD_LOCAL);
+        if (!library)
+            library = dlopen("libamdhip64.so.7", RTLD_NOW | RTLD_LOCAL);
+        if (!library)
+            library = dlopen("libamdhip64.so.6", RTLD_NOW | RTLD_LOCAL);
+        auto symbol = [library](const char* name) { return library ? dlsym(library, name) : nullptr; };
+        cuInit = reinterpret_cast<decltype(cuInit)>(symbol("hipInit"));
+        cuDeviceGet = reinterpret_cast<decltype(cuDeviceGet)>(symbol("hipDeviceGet"));
+        cuDevicePrimaryCtxRetain = reinterpret_cast<decltype(cuDevicePrimaryCtxRetain)>(symbol("hipDevicePrimaryCtxRetain"));
+        cuDevicePrimaryCtxRelease = reinterpret_cast<decltype(cuDevicePrimaryCtxRelease)>(symbol("hipDevicePrimaryCtxRelease"));
+        cuStreamBeginCapture = reinterpret_cast<decltype(cuStreamBeginCapture)>(symbol("hipStreamBeginCapture"));
+        cuStreamEndCapture = reinterpret_cast<decltype(cuStreamEndCapture)>(symbol("hipStreamEndCapture"));
+        cuGraphInstantiateWithFlags =
+            reinterpret_cast<decltype(cuGraphInstantiateWithFlags)>(symbol("hipGraphInstantiateWithFlags"));
+        cuGraphLaunch = reinterpret_cast<decltype(cuGraphLaunch)>(symbol("hipGraphLaunch"));
+        cuGraphExecDestroy = reinterpret_cast<decltype(cuGraphExecDestroy)>(symbol("hipGraphExecDestroy"));
+        cuGraphDestroy = reinterpret_cast<decltype(cuGraphDestroy)>(symbol("hipGraphDestroy"));
+        return cuInit && cuDeviceGet && cuDevicePrimaryCtxRetain && cuDevicePrimaryCtxRelease &&
+               cuStreamBeginCapture && cuStreamEndCapture && cuGraphInstantiateWithFlags && cuGraphLaunch &&
+               cuGraphExecDestroy && cuGraphDestroy && cuInit(0) == 0;
 #else
         void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
         if (!library)

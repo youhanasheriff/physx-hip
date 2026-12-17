@@ -2,10 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # --- Internal CUDA driver shim source ---
-set(PHYSX_CUDA_SHIM_SOURCE
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugins/cuda_shim/CudaShim.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/plugins/cuda_shim/CudaShim.cpp
-)
+# Modified for the HIP port: use HipShim.cpp instead of CudaShim.cpp under HIP.
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    set(PHYSX_CUDA_SHIM_SOURCE
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/cuda_shim/CudaShim.h
+        ${PX_HIP_ROOT}/ovphysx/HipShim.cpp
+    )
+else()
+    set(PHYSX_CUDA_SHIM_SOURCE
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/cuda_shim/CudaShim.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/cuda_shim/CudaShim.cpp
+    )
+endif()
 source_group(source FILES ${PHYSX_CUDA_SHIM_SOURCE})
 
 add_library(OvruntimePhysXCudaShim STATIC
@@ -31,7 +39,12 @@ target_include_directories(OvruntimePhysXCudaShim
 
 ovruntime_add_external_system_includes(OvruntimePhysXCudaShim NO_USD)
 
-if(DEFINED CUDA_DIR)
+# Modified for the HIP port: expose HIP compat headers and link hip::amdhip64 under HIP.
+if(PX_GPU_BACKEND STREQUAL "HIP")
+    target_include_directories(OvruntimePhysXCudaShim BEFORE PUBLIC "${PX_HIP_COMPAT_INCLUDE_DIR}")
+    target_compile_definitions(OvruntimePhysXCudaShim PUBLIC PX_GPU_BACKEND_HIP=1 __HIP_PLATFORM_AMD__=1)
+    target_link_libraries(OvruntimePhysXCudaShim PUBLIC hip::amdhip64)
+elseif(DEFINED CUDA_DIR)
     target_include_directories(OvruntimePhysXCudaShim SYSTEM PUBLIC ${CUDA_DIR}/include)
 endif()
 

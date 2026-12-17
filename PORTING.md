@@ -26,7 +26,7 @@ Last updated: 2026-12-17.
 | All snippets against the HIP build (`run_snippets.sh`) | 69 pass, 0 fail, 4 skipped **[ran]** |
 | GPU snippets (14 listed; 13 GPU-active) | all pass as smoke tests with two runtime workarounds (section 8); upstream `SnippetSDF` defaults to CPU (`gUseGPU = false`) **[ran]** |
 | GPU-only invariants (`gpu_invariants`: SDF, PBD, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 suites pass on gfx1036; discrete RDNA card untested **[ran]** |
-| ovphysx (M3) | feasibility spike done (section 7); implementation not started |
+| ovphysx (M3: Stages 1, 2, 4) | `libovphysx.so` + `libPhysXGpu_64.so` + `c_unittests` build & run on HIP; 169/169 GPU C++ unit test runs across 7 passes (incl. DirectGPU, deformables, articulations, SDF viz, async queue, HIP graph capture/replay) + 653/655 CPU tests + Python DirectGPU NumPy readback pass; 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so`; Stage 3 native `kDLROCM` DLPack pending **[ran]** |
 | Kit extension (M4) | not started |
 
 **Verdict so far: feasible.** Nothing found makes the port impossible. PhysX's GPU rigid-body
@@ -182,7 +182,7 @@ creates are non-blocking.
 | `float4`, `uint4`, ... | ~5,700 | CUDA-layout structs supplied **[ran]** |
 | device function pointers | convexCore, particles | `gpu_invariants` isolates `PxConvexCoreGeometry` (Box stack, Cylinder, Ellipsoid, Cone): 0.0000 m rest-height error **[ran]** |
 | `printf`, `assert` in kernels | 583, 273 | compiled out in checked/release; debug **[assumed]** |
-| Thrust | 1 file, ovphysx only | rocThrust installed; untried **[assumed]** |
+| Thrust | 1 file, ovphysx only | rocThrust 7.1.0 compiles and runs in `CudaKernels.cu` under Clang HIP **[ran]** |
 
 Not used: cooperative groups, CUB, cuBLAS/cuSPARSE/cuSOLVER, half floats, unified memory.
 
@@ -260,9 +260,9 @@ Goal: NVIDIA's sources stay close to untouched, so the port can follow upstream 
    `PX_HIP_ARCHITECTURES` picks GPU targets; default is whatever `rocminfo` finds. **[ran]**
 7. **HIPIFY is not used.** It rewrites sources, the opposite of the goal.
 
-The port so far: 19 upstream files modified (16 in `physx/` plus `README.md`,
-`CONTRIBUTING.md` and `SECURITY.md`) and 1 added (section 10), everything else new under
-`hip/`.
+The port so far: 37 upstream files modified (16 in `physx/`, 18 in `ovphysx/`, plus
+`README.md`, `CONTRIBUTING.md` and `SECURITY.md`) and 1 added (`linux-clang-hip.xml`),
+everything else new under `hip/` (section 10).
 
 ## 7. Milestones
 
@@ -273,7 +273,7 @@ Sizes are relative: one unit is the work milestone 0 took.
 | M0 | Baseline, inventory, kernels compile and load | 1 | **done** |
 | M1 | SDK builds against HIP and runs rigid bodies and articulations on GPU | 2-3 | **done.** 11/11 CPU-vs-GPU scenes (8 rigid-body + 3 reduced-coordinate articulations, 3 checkpoints each, PGS & TGS) pass; 3-arch (`gfx1036;gfx1100;gfx1200`) `libPhysXGpu_64.so` verified across all 61 bundles |
 | M2 | Full SDK GPU feature set | 4-6 | **in progress (~50% done).** `gpu_invariants` passes 6/6 suites on gfx1036 (GPU SDF, PBD particles, FEM volume, FEM cloth, Direct GPU API, ConvexCore function pointers). Remaining: validate on an officially supported discrete RDNA card and re-measure workaround cost there |
-| M3 | ovphysx on HIP | 4-6 | **feasibility spike done.** Split into 4 stages: (1) HIP build + `IOptionalCuda` shim, (2) USD rigid-body stepping with CPU readback, (3) native ROCm DLPack / PyTorch interop, (4) async execution & HIP graphs |
+| M3 | ovphysx on HIP | 4-6 | **in progress (~75% done; Stages 1, 2 & 4 done).** Stage 1 (HIP build + `HipShim` `IOptionalCuda` + `CudaKernels.cu` w/ rocThrust + `OvStageOutputCuda.cu`), Stage 2 (USD rigid-body/articulation/deformable/SDF GPU stepping + CPU/NumPy readback in C++ & Python), and Stage 4 (async worker queue + HIP stream capture & graph replay) all verified on `gfx1036`. Remaining: Stage 3 native `kDLROCM` DLPack interop (and testing on a discrete RDNA card) |
 | M4 | omni.physx Kit extension | 3-5, plus risk | optional research probe only; verify renderer-free Kit startup on AMD-only hardware before any backport |
 
 Main risk per milestone:
@@ -282,12 +282,14 @@ Main risk per milestone:
   left is test coverage, not a known defect.
 - **M2**: breadth, and no CPU reference for the GPU-only features. More silent
   NVIDIA-only behaviours are likely. Function-pointer kernels need isolating.
-- **M3 feasibility findings (2026-12-17) [read/ran]:**
+- **M3 implementation results (2026-12-17) [ran]:**
   - Packman deps (`carb_sdk+plugins`, `ovruntime_deps_release`, `usd.nopy.ov-full-monolithic`, Python 3.12) resolve from public CloudFront (`ovphysx/tools/packman/config.packman.xml`), and `ovstage` 0.4.0 fetches from public GitHub Releases (`ovphysx/scripts/fetch_ovstage_release.py`); no internal NVIDIA credentials are required. Prebuilt Packman deps are under NVIDIA Omniverse terms.
-  - `ovphysx` has 2 active GPU `.cu` files (`CudaKernels.cu` at 4,339 lines + `OvStageOutputCuda.cu`) plus ~272 lines of CUDA calls in tensor `.cpp` files, using only 26 distinct `cuda*` runtime symbols (all 1-to-1 with HIP) and 5 standard Thrust headers (`librocthrust-dev 7.1.0` already installed at `/usr/include/thrust`). Unlike SDK kernels, these use host+device `<<<...>>>` launches and need a host+device HIP compile path in `CudaUtils.cmake`.
-  - `IOptionalCuda` (`CudaShim.cpp`) is a clean seam (~30 driver API function pointers).
-  - Biggest M3 risk: GPU tensor ownership/sync across C++ and Python (`DLPackConvert.h` rejects `kDLROCM`, `ovphysxTensorBinding.cpp` and `OvxPhysicsWrite.cpp` hardcode `kDLCUDA`, and `api.py`/`_dlpack_utils.py` rely on NVIDIA Warp for buffer lifetimes and producer sync). Stage 2 delivers GPU simulation with CPU readback first; Stage 3 adds native `kDLROCM` DLPack interop without requiring a Warp port.
-  - CUDA graph capture (`CallerStream.h`, `OvxPhysicsWrite.cpp`) should be rejected explicitly until Stage 4 validates HIP graph capture semantics.
+  - Built `libovphysx.so.0.8.0`, `libovphysx_internal.so.0.8.0`, `libPhysXGpu_64.so` (HIP), and `c_unittests` cleanly with GCC 15 for host C++ and Clang 21 (`-x hip`) for `CudaKernels.cu` (4,339 lines + rocThrust 7.1.0), `OvStageOutputCuda.cu`, and all 61 SDK `.cu` files.
+  - Added `hip/ovphysx/HipShim.cpp` (`IOptionalCuda` on HIP), `hip/compat/include/PxHipRuntimeCompat.h` (`cuda*` runtime compatibility), and `hip/compat/include/PxHipOvPhysx.h` (host+device HIP wrapper unifying `ihipStream_t`/`ihipEvent_t` with `CUstream_st`/`CUevent_st`).
+  - Three ROCm 7.1 driver-vs-runtime behavioral gaps were found and fixed in `PxHipHost.h`, `PxHipRuntimeCompat.h`, and `HipShim.cpp`: (1) `hipCtxSynchronize()` returns `hipErrorNotSupported`, mapped to `hipDeviceSynchronize()`; (2) HIP shares one thread-local `hipGetLastError()` across driver-style and runtime calls, so driver wrappers preserve a clean runtime error slot; (3) `hipCtxGetCurrent()` returns the device 0 primary context when the thread context stack is empty, handled via a TLS pop+push probe (`hipCtxGetCurrentStrict`) and `cudaSetDevice()` binding the primary context.
+  - **C++ unit tests (`c_unittests`) on `gfx1036` [ran]:** `cuda-selection-attach` 2/2, `default-gpu` 5/5, `session-gpu-dynamics` 3/3, `omnipvd-capture-gpu` 16/16, `gpu-attach-context` 1/1, `gpu` (14 suites: DirectGPU, SessionPhysics, TensorBinding, ContactBinding, Deformables, SDF debug render & queries, WorkerLifecycle, ReadCapture HIP graph replay) 109/109, `gpu-always-queue` (3 suites) 33/33, `cpu` (76 suites) 653/655 (2 skipped). The 4 `OvStageOutputGpuTest` cases compile and run `composeMatrices` on HIP, then fail inside prebuilt NVIDIA-CUDA `libovstage.so` (`libfabric.cuda.plugin`) when authoring GPU-backed stage columns.
+  - **Python DirectGPU smoke check [ran]:** `ovphysx` 0.8.0 loads `libovphysx.so` + `libPhysXGpu_64.so`, attaches `boxes_falling_on_groundplane_gpu.usda` via `ovstage`, steps 60 DirectGPU frames on AMD HIP, and reads back finite falling poses into NumPy (`z: 10.0 -> 8.470823`). Note: on Ubuntu 26.04 with GCC 15, prebuilt `ovstage/bin/libstdc++.so.6` shadows system `libstdc++` and requires `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6`.
+  - **Remaining for M3 (Stage 3):** native `kDLROCM` DLPack device support in `DLPackConvert.h`, `ovphysxTensorBinding.cpp`, `OvxPhysicsRead.cpp`, `OvxPhysicsWrite.cpp`, and Python (`api.py`/`_dlpack_utils.py`).
 - **M4**: Kit is closed and ships NVIDIA-only plugins. The extension must work with an
   unmodified Kit on a machine where Kit's renderer cannot start. Whether Kit runs at all
   without an NVIDIA GPU is unknown and may make this milestone unreachable. **[assumed]**
@@ -503,6 +505,19 @@ toolkit on the test machine). **[assumed intact]**
 | `physx/source/gpucommon/src/CUDA/atomic.cuh` | `PxRedAddGlobal`: `atomicAdd` instead of PTX `red.global.add.f32` |
 | `physx/source/gpunarrowphase/src/CUDA/convexMeshMidphase.cu` | 5 PTX `bar.sync N` barriers become `__syncthreads()` |
 | `physx/source/gpunarrowphase/src/CUDA/warpHelpers.cuh` | 2 PTX predicated warp-scan steps rewritten with `__shfl_up_sync` |
+| `ovphysx/CMakeLists.txt` | link `hip::amdhip64` and define `PX_GPU_BACKEND_HIP` under HIP |
+| `ovphysx/cmake/CompilerDefaults.cmake` | respect `OVPHYSX_WARNINGS_AS_ERRORS` option |
+| `ovphysx/ovruntime/CMakeLists.txt` | `PX_GPU_BACKEND=HIP`, unset `CUDA_DIR`, respect `OVPHYSX_WARNINGS_AS_ERRORS` |
+| `ovphysx/ovruntime/cmake/CudaUtils.cmake` | host+device Clang HIP compile rule for `ovphysx` `.cu` sources |
+| `ovphysx/ovruntime/cmake/ExternalSystemIncludes.cmake` | prepend `PX_HIP_COMPAT_INCLUDE_DIR` and define HIP/rocThrust macros |
+| `ovphysx/ovruntime/cmake/PhysXDependency.cmake` | enable `PX_GENERATE_GPU_PROJECTS` under HIP without `CUDA::cuda_driver` |
+| `ovphysx/ovruntime/source/omni.physx.foundation/CMakeLists.txt` | select `hip/ovphysx/HipShim.cpp` for `OvruntimePhysXCudaShim` under HIP |
+| `ovphysx/ovruntime/source/omni.physx/CMakeLists.txt` | link `hip::amdhip64` instead of CUDA runtime/driver under HIP |
+| `ovphysx/ovruntime/source/omni.physx/plugins/OmniPhysX.cpp` | `dlopen("libamdhip64.so")` instead of `libcuda.so` under HIP |
+| `ovphysx/ovruntime/source/omni.physx/plugins/tensors/gpu/ThrustUtils.h` | avoid GCC 15 including rocPRIM headers on host-only `.cpp` compiles |
+| `ovphysx/ovruntime/source/omni.physx/plugins/tensors/{ArticulationDofOvStageRecord,ContactLayoutClamp,InstancerReframe,PointSetReframe}.h`, `ovphysx/src/ovphysx/OvStageOutputMath.h` | extend `#if defined(__CUDACC__)` guards to `|| defined(__HIPCC__)` |
+| `ovphysx/tests/c_unittests/CMakeLists.txt` | define `PX_GPU_BACKEND_HIP=1` on `c_unittests` under HIP |
+| `ovphysx/tests/c_unittests/{test_read_capture,test_worker_lifecycle}.cpp` | load `libamdhip64.so` HIP context/graph symbols under `PX_GPU_BACKEND_HIP` |
 
 ## 11. Prior art **[research]**
 
@@ -541,6 +556,16 @@ physx/bin/linux.x86_64/checked/cpu_gpu_compare --tgs    # 11 scenes, TGS
 physx/bin/linux.x86_64/checked/gpu_invariants           # 6 GPU-only invariant suites (SDF, PBD, FEM, Direct GPU API, ConvexCore)
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
 hip/scripts/run_snippets.sh --gpu-only physx/bin/linux.x86_64/checked
+
+# ovphysx HIP build and GPU C++ tests (from repo root; requires packman deps + ovstage + physx-usd-schemas)
+cmake -G Ninja -S ovphysx -B ovphysx/_build/hip-release \
+    -DCMAKE_BUILD_TYPE=Release -DOVPHYSX_DEV_PHYSX=ON \
+    -DPX_GPU_BACKEND=HIP -DOVPHYSX_USE_RELEASE_RUNTIME_DEPS=ON -DOVPHYSX_WARNINGS_AS_ERRORS=OFF
+cmake --build ovphysx/_build/hip-release --target ovphysx ovphysx_internal c_unittests -j"$(nproc)"
+(cd ovphysx && cmake -DBUILD_DIR=_build/hip-release -DSKIP_GLIBC_CHECK=ON -P scripts/install.cmake)
+(cd ovphysx && LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6 \
+    PHYSX_USD_SCHEMAS_ROOT="$PWD/_build/physx-usd-schemas" OVPHYSX_TEST_REQUIRE_CUDA=1 \
+    ./_build/hip-release/linux-x86_64/release/c_unittests --gtest_filter="SessionPhysicsGpuTest.*")
 
 # debugging aids
 PHYSX_GPU_LAUNCH_SYNCHRONOUS=1 <program>   # PhysX waits on every kernel launch

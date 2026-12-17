@@ -406,6 +406,13 @@ void OmniPhysX::onStartup()
         {
 #if CARB_PLATFORM_WINDOWS
             mCudaHandle = carb::extras::loadLibrary("nvcuda.dll");
+#elif PX_GPU_BACKEND_HIP
+            // Modified for the HIP port: load the HIP runtime library instead of libcuda.so.
+            mCudaHandle = dlopen("libamdhip64.so", RTLD_LAZY | RTLD_GLOBAL);
+            if (!mCudaHandle)
+                mCudaHandle = dlopen("libamdhip64.so.7", RTLD_LAZY | RTLD_GLOBAL);
+            if (!mCudaHandle)
+                mCudaHandle = dlopen("libamdhip64.so.6", RTLD_LAZY | RTLD_GLOBAL);
 #else
             mCudaHandle = dlopen("libcuda.so", RTLD_LAZY | RTLD_GLOBAL);
 #endif

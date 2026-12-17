@@ -9,7 +9,9 @@
 #ifndef PX_HIP_COMPAT_CUDA_RUNTIME_H
 #define PX_HIP_COMPAT_CUDA_RUNTIME_H
 
-#if defined(__HIPCC__)
+#if defined(PX_HIP_OVPHYSX_CU)
+#include "PxHipOvPhysx.h"
+#elif defined(__HIPCC__)
 #include "PxHipDevice.h"
 #else
 #include "PxHipHost.h"

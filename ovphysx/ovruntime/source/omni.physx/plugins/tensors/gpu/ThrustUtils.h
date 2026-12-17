@@ -5,6 +5,26 @@
 
 #include "tensors/gpu/CudaCommon.h"
 
+// Modified for the HIP port: host GCC TUs do not invoke Thrust algorithms and cannot
+// parse ROCm's rocPRIM headers under GCC 15; provide the ABI-identical SingleAllocPolicy
+// layout on host GCC while Clang HIP compiles the full Thrust policy in CudaKernels.cu.
+#if defined(PX_GPU_BACKEND_HIP) && !defined(__HIPCC__)
+#include <cstddef>
+namespace omni
+{
+namespace physx
+{
+namespace tensors
+{
+struct SingleAllocPolicy
+{
+    std::ptrdiff_t mBufferSize = 0;
+    void* mBuffer = nullptr;
+};
+} // namespace tensors
+} // namespace physx
+} // namespace omni
+#else
 #include <thrust/device_free.h>
 #include <thrust/device_malloc.h>
 #include <thrust/execution_policy.h>
@@ -56,3 +76,4 @@ void return_temporary_buffer(SingleAllocPolicy&, Pointer p)
 } // namespace tensors
 } // namespace physx
 } // namespace omni
+#endif // PX_GPU_BACKEND_HIP && !__HIPCC__
