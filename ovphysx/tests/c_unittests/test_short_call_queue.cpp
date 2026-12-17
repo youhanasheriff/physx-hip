@@ -1065,7 +1065,8 @@ protected:
             for (uint32_t t = 0; t < group->columns[0].data.tensor_count; ++t)
             {
                 const DLTensor& tensor = group->columns[0].data.tensors[t];
-                EXPECT_EQ(tensor.device.device_type, kDLCUDA);
+                // Modified for the HIP port: expect kDLROCM on HIP builds.
+                EXPECT_EQ(tensor.device.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
                 std::vector<unsigned char> bytes;
                 EXPECT_TRUE(session_test::detail::hostBytes(tensor, group->columns[0].data.cuda_sync, m_context,
                                                             bytes));
@@ -1178,7 +1179,8 @@ TEST_F(WorkerShortCallsGpuTest, CommitVenueFollowsDeviceMemoryAndHandoff)
     }
     ASSERT_NE(deviceGroup.group, nullptr);
     const DLTensor& deviceColumn = deviceGroup.group->data.tensors[0];
-    ASSERT_EQ(deviceColumn.device.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    ASSERT_EQ(deviceColumn.device.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     std::vector<float> written(session_test::detail::elementCount(deviceColumn), 2.5f);
     std::vector<unsigned char> bytes(written.size() * sizeof(float));
     std::memcpy(bytes.data(), written.data(), bytes.size());
@@ -1261,7 +1263,8 @@ TEST_F(WorkerShortCallsGpuTest, RefusedDeviceCommitIsRejectedWithoutATask)
     ASSERT_TRUE(waitForTaskSuccess(m_handle, ovphysx_fetch_write_next(m_handle, write, &fetched)));
     ASSERT_NE(fetched.group, nullptr);
     const DLTensor& column = fetched.group->data.tensors[0];
-    ASSERT_EQ(column.device.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    ASSERT_EQ(column.device.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     const std::vector<unsigned char> zeros(session_test::detail::elementCount(column) * sizeof(float), 0);
     ASSERT_TRUE(session_test::detail::deviceUpload(column, zeros, m_context));
 

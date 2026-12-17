@@ -76,6 +76,252 @@ def copy_dltensor(dl_tensor: DLTensor) -> DLTensor:
     return copied
 
 
+# Modified for the HIP port: lazy ROCm HIP runtime loader and zero-copy DLPackTensorView for kDLROCM/CPU.
+_hip_runtime = None
+_hip_runtime_checked = False
+_HIP_MEMCPY_H2D = 1
+_HIP_MEMCPY_D2H = 2
+_HIP_MEMCPY_D2D = 3
+
+
+def _get_hip_runtime():
+    """Return a ctypes handle to libamdhip64, or None when HIP is unavailable."""
+    global _hip_runtime, _hip_runtime_checked
+    if _hip_runtime_checked:
+        return _hip_runtime
+    _hip_runtime_checked = True
+    for name in ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6"):
+        try:
+            lib = ctypes.CDLL(name)
+            lib.hipMemcpy.argtypes = [c_void_p, c_void_p, ctypes.c_size_t, ctypes.c_int]
+            lib.hipMemcpy.restype = ctypes.c_int
+            lib.hipStreamSynchronize.argtypes = [c_void_p]
+            lib.hipStreamSynchronize.restype = ctypes.c_int
+            lib.hipDeviceSynchronize.argtypes = []
+            lib.hipDeviceSynchronize.restype = ctypes.c_int
+            lib.hipEventSynchronize.argtypes = [c_void_p]
+            lib.hipEventSynchronize.restype = ctypes.c_int
+            lib.hipSetDevice.argtypes = [ctypes.c_int]
+            lib.hipSetDevice.restype = ctypes.c_int
+            _hip_runtime = lib
+            return lib
+        except OSError:
+            continue
+    return None
+
+
+_PyCapsule_Destructor = ctypes.CFUNCTYPE(None, c_void_p)
+_PyCapsule_New = ctypes.pythonapi.PyCapsule_New
+_PyCapsule_New.argtypes = [c_void_p, ctypes.c_char_p, _PyCapsule_Destructor]
+_PyCapsule_New.restype = ctypes.py_object
+
+_PyCapsule_IsValid_Raw = ctypes.CFUNCTYPE(ctypes.c_int, c_void_p, ctypes.c_char_p)(
+    ("PyCapsule_IsValid", ctypes.pythonapi)
+)
+_PyCapsule_GetPointer_Raw = ctypes.CFUNCTYPE(c_void_p, c_void_p, ctypes.c_char_p)(
+    ("PyCapsule_GetPointer", ctypes.pythonapi)
+)
+
+_DL_DELETER_TYPE = ctypes.CFUNCTYPE(None, c_void_p)
+_LIVE_DLPACK_EXPORTS: dict[int, tuple] = {}
+
+
+@_DL_DELETER_TYPE
+def _dlpack_managed_deleter(managed_ptr: int) -> None:
+    entry = _LIVE_DLPACK_EXPORTS.pop(int(managed_ptr), None)
+    if entry is not None:
+        release_cb = entry[-1]
+        if release_cb is not None:
+            release_cb()
+
+
+@_PyCapsule_Destructor
+def _dlpack_capsule_destructor(capsule_ptr: int) -> None:
+    if _PyCapsule_IsValid_Raw(capsule_ptr, b"dltensor") == 1:
+        ptr = _PyCapsule_GetPointer_Raw(capsule_ptr, b"dltensor")
+        if ptr:
+            _dlpack_managed_deleter(int(ptr))
+
+
+_DLPACK_NUMPY_DTYPES = {
+    (DLDataTypeCode.kDLFloat, 32): "float32",
+    (DLDataTypeCode.kDLFloat, 64): "float64",
+    (DLDataTypeCode.kDLInt, 64): "int64",
+    (DLDataTypeCode.kDLInt, 32): "int32",
+    (DLDataTypeCode.kDLInt, 8): "int8",
+    (DLDataTypeCode.kDLUInt, 64): "uint64",
+    (DLDataTypeCode.kDLUInt, 32): "uint32",
+    (DLDataTypeCode.kDLUInt, 8): "uint8",
+    (DLDataTypeCode.kDLBool, 8): "bool",
+}
+
+
+class DLPackTensorView:
+    """Zero-copy DLPack view over a kDLROCM or kDLCPU native buffer.
+
+    Implements ``__dlpack__`` / ``__dlpack_device__`` (for zero-copy handoff to
+    PyTorch-ROCm, JAX-ROCm, CuPy-ROCm, or NumPy), plus ``.numpy()`` and ``.assign(src)``
+    without requiring NVIDIA Warp.
+    """
+
+    def __init__(
+        self,
+        *,
+        ptr: int,
+        shape: tuple[int, ...],
+        dtype_code: int,
+        dtype_bits: int,
+        device_type: int,
+        device_id: int = 0,
+        on_release=None,
+        keepalive=None,
+    ):
+        self.ptr = int(ptr)
+        self.shape = tuple(int(s) for s in shape)
+        self._dtype_code = int(dtype_code)
+        self._dtype_bits = int(dtype_bits)
+        self._device_type = int(device_type)
+        self._device_id = int(device_id)
+        self._on_release = on_release
+        self._keepalive = keepalive
+        self._released = False
+        self._host = self._device_type in (DLDeviceType.kDLCPU, DLDeviceType.kDLROCMHost, DLDeviceType.kDLCUDAHost)
+        self._sdk = getattr(on_release, "_sdk", None) if on_release is not None else None
+        if self._on_release is not None and self.size > 0 and self.ptr:
+            self._on_release.retain(self._host)
+        else:
+            self._released = True
+
+    @property
+    def size(self) -> int:
+        n = 1
+        for d in self.shape:
+            n *= d
+        return n
+
+    @property
+    def nbytes(self) -> int:
+        return self.size * (self._dtype_bits // 8)
+
+    @property
+    def dtype(self) -> str:
+        return _DLPACK_NUMPY_DTYPES.get((self._dtype_code, self._dtype_bits), f"code{self._dtype_code}_{self._dtype_bits}")
+
+    @property
+    def device(self) -> str:
+        if self._device_type == DLDeviceType.kDLROCM:
+            return f"rocm:{self._device_id}"
+        if self._device_type == DLDeviceType.kDLCPU:
+            return "cpu"
+        return f"device{self._device_type}:{self._device_id}"
+
+    @property
+    def is_rocm(self) -> bool:
+        return self._device_type == DLDeviceType.kDLROCM
+
+    def __del__(self) -> None:
+        if not self._released and self._on_release is not None:
+            self._released = True
+            self._on_release.release_borrow(host=self._host)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (self._device_type, self._device_id)
+
+    def __dlpack__(self, *, stream=None):
+        if self.is_rocm and stream not in (None, -1, 0, 1):
+            hip = _get_hip_runtime()
+            if hip is not None:
+                hip.hipStreamSynchronize(None)
+        ndim = len(self.shape)
+        shape_arr = (c_int64 * ndim)(*self.shape) if ndim > 0 else None
+        strides_list = []
+        stride = 1
+        for d in reversed(self.shape):
+            strides_list.append(stride)
+            stride *= max(d, 1)
+        strides_list.reverse()
+        strides_arr = (c_int64 * ndim)(*strides_list) if ndim > 0 else None
+
+        managed = DLManagedTensor()
+        managed.dl_tensor.data = c_void_p(self.ptr)
+        managed.dl_tensor.device = DLDevice(DLDeviceType(self._device_type), self._device_id)
+        managed.dl_tensor.ndim = ndim
+        managed.dl_tensor.dtype = DLDataType(DLDataTypeCode(self._dtype_code), self._dtype_bits, 1)
+        managed.dl_tensor.shape = ctypes.cast(shape_arr, POINTER(c_int64)) if shape_arr is not None else None
+        managed.dl_tensor.strides = ctypes.cast(strides_arr, POINTER(c_int64)) if strides_arr is not None else None
+        managed.dl_tensor.byte_offset = 0
+        managed.manager_ctx = None
+        managed.deleter = _dlpack_managed_deleter
+
+        release_cb = None
+        if self._on_release is not None and self.size > 0 and self.ptr:
+            self._on_release.retain(self._host)
+            host = self._host
+            rel = self._on_release
+            sdk = self._sdk
+
+            def _drop(r=rel, h=host, _s=sdk):
+                r.release_borrow(host=h)
+
+            release_cb = _drop
+
+        managed_addr = ctypes.addressof(managed)
+        _LIVE_DLPACK_EXPORTS[managed_addr] = (managed, shape_arr, strides_arr, self._keepalive, release_cb)
+        return _PyCapsule_New(c_void_p(managed_addr), b"dltensor", _dlpack_capsule_destructor)
+
+    def numpy(self):
+        """Return a host NumPy array with the tensor's contents."""
+        import numpy as np
+
+        np_dtype = np.dtype(self.dtype)
+        out = np.empty(self.shape, dtype=np_dtype)
+        if self.nbytes == 0:
+            return out
+        if self._host:
+            ctypes.memmove(out.ctypes.data, self.ptr, self.nbytes)
+            return out
+        hip = _get_hip_runtime()
+        if hip is None:
+            raise RuntimeError("libamdhip64 is required to copy ROCm tensor contents to NumPy")
+        err = hip.hipMemcpy(c_void_p(out.ctypes.data), c_void_p(self.ptr), self.nbytes, _HIP_MEMCPY_D2H)
+        if err != 0:
+            raise RuntimeError(f"hipMemcpy(D2H) failed with HIP error {err}")
+        return out
+
+    def assign(self, src) -> None:
+        """Copy data from a NumPy array or __dlpack__ CPU/ROCm source into this view."""
+        if self.nbytes == 0:
+            return
+        dl_src, keepalive = acquire_dltensor(src, synchronize=True)
+        try:
+            src_total = 1
+            for i in range(int(dl_src.ndim)):
+                src_total *= int(dl_src.shape[i])
+            src_bytes = src_total * (int(dl_src.dtype.bits) // 8) * (int(dl_src.dtype.lanes) or 1)
+            if src_bytes != self.nbytes:
+                raise ValueError(f"Source byte size {src_bytes} does not match target byte size {self.nbytes}")
+            src_ptr = int(dl_src.data) + int(dl_src.byte_offset)
+            src_dev = int(dl_src.device.device_type.value)
+            src_is_host = src_dev in (DLDeviceType.kDLCPU, DLDeviceType.kDLROCMHost, DLDeviceType.kDLCUDAHost)
+            if self._host and src_is_host:
+                ctypes.memmove(self.ptr, src_ptr, self.nbytes)
+                return
+            hip = _get_hip_runtime()
+            if hip is None:
+                raise RuntimeError("libamdhip64 is required to copy ROCm tensor data")
+            if self._host and not src_is_host:
+                kind = _HIP_MEMCPY_D2H
+            elif not self._host and src_is_host:
+                kind = _HIP_MEMCPY_H2D
+            else:
+                kind = _HIP_MEMCPY_D2D
+            err = hip.hipMemcpy(c_void_p(self.ptr), c_void_p(src_ptr), self.nbytes, kind)
+            if err != 0:
+                raise RuntimeError(f"hipMemcpy(kind={kind}) failed with HIP error {err}")
+        finally:
+            del keepalive
+
+
 def synchronize_tensor_producer(obj) -> object | None:
     """Wait for producer work and return any capsule acquired for stream handoff."""
     is_warp = type(obj).__module__.partition(".")[0] == "warp"
@@ -87,6 +333,19 @@ def synchronize_tensor_producer(obj) -> object | None:
         if not hasattr(obj, "__dlpack__") or not hasattr(obj, "__dlpack_device__"):
             return None
         device_type, device_id = obj.__dlpack_device__()
+        # Modified for the HIP port: synchronize kDLROCM DLPack producers via HIP without Warp.
+        if device_type == DLDeviceType.kDLROCM:
+            try:
+                capsule = obj.__dlpack__(stream=1)
+            except TypeError:
+                capsule = obj.__dlpack__()
+            hip = _get_hip_runtime()
+            if hip is not None:
+                hip.hipSetDevice(int(device_id))
+                err = hip.hipStreamSynchronize(None)
+                if err != 0:
+                    raise RuntimeError(f"HIP producer stream synchronize failed on rocm:{device_id} (error {err})")
+            return capsule
         if device_type not in (DLDeviceType.kDLCUDA, DLDeviceType.kDLCUDAManaged):
             return None
         device = f"cuda:{device_id}"
@@ -112,9 +371,14 @@ def synchronize_tensor_producer(obj) -> object | None:
 
 
 def _dlpack_on_cuda(obj) -> bool:
-    """Whether a __dlpack__ exporter's tensor lives in CUDA device or managed memory."""
+    """Whether a __dlpack__ exporter's tensor lives in CUDA or ROCm device memory."""
+    # Modified for the HIP port: recognize kDLROCM as a GPU DLPack device.
     device = getattr(obj, "__dlpack_device__", None)
-    return device is not None and device()[0] in (DLDeviceType.kDLCUDA, DLDeviceType.kDLCUDAManaged)
+    return device is not None and device()[0] in (
+        DLDeviceType.kDLCUDA,
+        DLDeviceType.kDLCUDAManaged,
+        DLDeviceType.kDLROCM,
+    )
 
 
 def acquire_dltensor(obj, *, synchronize: bool = True) -> tuple[DLTensor, object | None]:

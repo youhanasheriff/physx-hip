@@ -1143,7 +1143,12 @@ bool planRigidGroup(WriteSession& s,
         slot->tensors.assign(1, DLTensor{});
         DLTensor& t = slot->tensors[0];
         t.data = slot->deviceData ? reinterpret_cast<void*>(slot->deviceData) : static_cast<void*>(slot->floats.data());
+        // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+        t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLROCM, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#else
         t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLCUDA, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#endif
         t.ndim = 1;
         t.dtype = (row.dtype == omni::physics::tensors::TensorDataType::eUint8) ?
                       DLDataType{ kDLUInt, 8, static_cast<uint16_t>(comp) } :
@@ -1372,7 +1377,12 @@ bool planJointGroup(WriteSession& s,
     slot->tensors.assign(1, DLTensor{});
     DLTensor& t = slot->tensors[0];
     t.data = gpu ? reinterpret_cast<void*>(slot->deviceData) : static_cast<void*>(slot->floats.data());
+    // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+    t.device = gpu ? DLDevice{ kDLROCM, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#else
     t.device = gpu ? DLDevice{ kDLCUDA, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#endif
     t.ndim = 1;
     t.dtype = DLDataType{ kDLFloat, 32, 1 };
     t.shape = slot->shapes.data();
@@ -1467,7 +1477,12 @@ bool planArticulationGroup(WriteSession& s,
     slot->tensors.assign(1, DLTensor{});
     DLTensor& t = slot->tensors[0];
     t.data = slot->deviceData ? reinterpret_cast<void*>(slot->deviceData) : static_cast<void*>(slot->floats.data());
+    // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+    t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLROCM, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#else
     t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLCUDA, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#endif
     t.ndim = 1;
     t.dtype = DLDataType{ kDLFloat, 32, static_cast<uint16_t>(row.components) };
     t.shape = slot->shapes.data();
@@ -1646,7 +1661,12 @@ bool planTendonGroup(WriteSession& s,
     slot->tensors.assign(1, DLTensor{});
     DLTensor& t = slot->tensors[0];
     t.data = gpu ? reinterpret_cast<void*>(slot->deviceData) : static_cast<void*>(slot->floats.data());
+    // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+    t.device = gpu ? DLDevice{ kDLROCM, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#else
     t.device = gpu ? DLDevice{ kDLCUDA, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#endif
     t.ndim = 1;
     t.dtype = DLDataType{ kDLFloat, 32, static_cast<uint16_t>(comp) };
     t.shape = slot->shapes.data();
@@ -1917,7 +1937,12 @@ bool planInstancerGroup(WriteSession& s,
     DLTensor& t = slot->tensors[0];
     t.data = slot->deviceData ? reinterpret_cast<void*>(slot->deviceData) :
                                 static_cast<void*>(slot->floats.data());
+    // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+    t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLROCM, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#else
     t.device = slot->deviceOrdinal >= 0 ? DLDevice{ kDLCUDA, slot->deviceOrdinal } : DLDevice{ kDLCPU, 0 };
+#endif
     t.ndim = 1;
     t.dtype = DLDataType{ kDLFloat, 32, static_cast<uint16_t>(comp) };
     t.shape = slot->shapes.data();
@@ -2033,7 +2058,12 @@ bool planDeformableGroup(WriteSession& s,
         slot->shapes[i] = static_cast<int64_t>(slot->deformableCounts[i]);
         DLTensor& t = slot->tensors[i];
         t.data = reinterpret_cast<void*>(slot->deviceData);
+        // Modified for the HIP port: emit kDLROCM for HIP device write columns.
+#if PX_GPU_BACKEND_HIP
+        t.device = DLDevice{ kDLROCM, slot->deviceOrdinal };
+#else
         t.device = DLDevice{ kDLCUDA, slot->deviceOrdinal };
+#endif
         t.ndim = 1;
         t.dtype = DLDataType{ kDLFloat, 32, static_cast<uint16_t>(comp) };
         t.shape = &slot->shapes[i];
@@ -4560,10 +4590,21 @@ const char* rowMaskRejection(const GroupSlot& slot, const DLTensor& mask)
         return "it must hold one entry per row of the group";
     if (mask.strides && mask.shape[0] > 1 && mask.strides[0] != 1)
         return "it must be contiguous";
+    // Modified for the HIP port: accept kDLROCM / kDLROCMHost row masks under HIP.
     const bool deviceGroup = slot.deviceOrdinal >= 0;
-    if (deviceGroup && (mask.device.device_type != kDLCUDA || mask.device.device_id != slot.deviceOrdinal))
-        return "it must live on the group's CUDA device";
-    if (!deviceGroup && mask.device.device_type != kDLCPU && mask.device.device_type != kDLCUDAHost)
+    const bool isGpuMask = mask.device.device_type == kDLCUDA
+#if PX_GPU_BACKEND_HIP
+                           || mask.device.device_type == kDLROCM
+#endif
+        ;
+    const bool isHostMask = mask.device.device_type == kDLCPU || mask.device.device_type == kDLCUDAHost
+#if PX_GPU_BACKEND_HIP
+                            || mask.device.device_type == kDLROCMHost
+#endif
+        ;
+    if (deviceGroup && (!isGpuMask || mask.device.device_id != slot.deviceOrdinal))
+        return "it must live on the group's GPU device";
+    if (!deviceGroup && !isHostMask)
         return "it must live in host memory, as the group does";
     return nullptr;
 }
@@ -4719,7 +4760,12 @@ bool hostRowMask(const GroupSlot& slot, const DLTensor& mask, std::vector<uint8_
     if (rows == 0)
         return true;
     const uint8_t* const src = maskBytes(&mask);
-    if (mask.device.device_type == kDLCUDA)
+    // Modified for the HIP port: copy kDLROCM row masks from device under HIP.
+    if (mask.device.device_type == kDLCUDA
+#if PX_GPU_BACKEND_HIP
+        || mask.device.device_type == kDLROCM
+#endif
+    )
     {
         IOptionalCuda* const cuda = getCudaShim();
         if (!cuda || !slot.ctxMgr)

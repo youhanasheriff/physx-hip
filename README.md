@@ -20,7 +20,7 @@ ROCm 7.1.
 | GPU-only invariants (GPU SDF 3D textures, PBD fluids, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 invariant suites pass on `gfx1036` |
 | Snippet suite (69 runnable, 4 skipped) | 69 of 69 pass with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8) |
 | Discrete Radeon cards, performance, Windows | untested |
-| ovphysx 0.8.0 (M3: Stages 1, 2, 4) | builds and runs on HIP (169/169 GPU C++ tests across 7 passes, incl. DirectGPU, deformables, articulations, SDF viz, async queue & HIP graph capture/replay; 653/655 CPU tests; Python DirectGPU + NumPy readback); 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so`; Stage 3 native `kDLROCM` DLPack pending |
+| ovphysx 0.8.0 (M3: Stages 1-4) | builds and runs on HIP with native `kDLROCM` / `kDLROCMHost` DLPack (169/169 GPU C++ tests across 7 passes, incl. DirectGPU, deformables, articulations, SDF viz, async queue & HIP graph capture/replay; 653/655 CPU tests; Python zero-copy `kDLROCM` DLPack & Warp-less `read_sync`/`write_sync`); 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` |
 | omni.physx Kit extension (M4) | not started |
 
 Only GPUs with 32-lane wavefronts are supported: Radeon RX 5000 series and later, and Ryzen

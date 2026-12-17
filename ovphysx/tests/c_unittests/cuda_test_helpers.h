@@ -4,6 +4,7 @@
 #pragma once
 
 #include <omni/physx/IOptionalCuda.h>
+#include <ovphysx/dlpack/dlpack.h>
 #include "ovphysxTestHelpers.h"
 
 #include <cstddef>
@@ -14,6 +15,13 @@ namespace ovphysx
 {
 namespace test_cuda
 {
+
+// Modified for the HIP port: expected native GPU DLPack device type (kDLROCM on HIP, kDLCUDA on CUDA).
+#if defined(PX_GPU_BACKEND_HIP)
+inline constexpr DLDeviceType kExpectedGpuDLDevice = kDLROCM;
+#else
+inline constexpr DLDeviceType kExpectedGpuDLDevice = kDLCUDA;
+#endif
 
 // Get IOptionalCuda from the linked PhysX runtime through ovphysx. The runtime
 // accessor is internal, so standalone test binaries use this test helper.

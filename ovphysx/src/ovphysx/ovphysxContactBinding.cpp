@@ -140,23 +140,21 @@ ovphysx_result_t validateContactDeviceMatch(const DLTensor* tensor, const Contac
     if (binding.simView)
         expectedDevice = binding.simView->getDeviceOrdinal();
 
+    // Modified for the HIP port: accept kDLROCM / kDLROCMHost under HIP.
     int tensorDevice;
-    switch (tensor->device.device_type)
+    if (ovphysx::internal::isHostDLDevice(tensor->device.device_type))
     {
-        case kDLCPU:
-        case kDLCUDAHost:
-            tensorDevice = -1;
-            break;
-        case kDLCUDA:
-        case kDLCUDAManaged:
-            tensorDevice = tensor->device.device_id;
-            break;
-        default:
-        {
-            std::ostringstream oss;
-            oss << op << ": unsupported tensor device type " << static_cast<int>(tensor->device.device_type);
-            return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
-        }
+        tensorDevice = -1;
+    }
+    else if (ovphysx::internal::isGpuDLDevice(tensor->device.device_type))
+    {
+        tensorDevice = tensor->device.device_id;
+    }
+    else
+    {
+        std::ostringstream oss;
+        oss << op << ": unsupported tensor device type " << static_cast<int>(tensor->device.device_type);
+        return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
     }
 
     if (tensorDevice != expectedDevice)

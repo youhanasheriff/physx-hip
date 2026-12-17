@@ -284,7 +284,8 @@ TEST_F(ReadCaptureGpuTest, CapturedReadReplaysTheCurrentPoses)
         const ovphysx_read_handle_t read = open(query, OVPHYSX_ATTR_POSITION, onStream, prior);
         ASSERT_NE(read, 0u);
         ASSERT_EQ(prior.size(), 1u);
-        EXPECT_EQ(prior[0]->columns[0].data.tensors[0].device.device_type, kDLCUDA);
+        // Modified for the HIP port: expect kDLROCM on HIP builds.
+        EXPECT_EQ(prior[0]->columns[0].data.tensors[0].device.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
         EXPECT_EQ(prior[0]->columns[0].data.cuda_sync.stream, 0u);
         EXPECT_NE(prior[0]->columns[0].data.cuda_sync.wait_event, 0u);
         priorColumn = prior[0]->columns[0].data.tensors[0].data;

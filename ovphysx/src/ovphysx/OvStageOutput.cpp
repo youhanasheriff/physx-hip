@@ -277,8 +277,13 @@ const DLTensor& columnTensor(const ovstage_read_group_t& group, uint16_t lanes)
                 (!tensor.strides || tensor.strides[0] > 0),
             "Invalid fixed pose or scale tensor layout");
     validateExtent(tensor);
-    require(tensor.device.device_type == kDLCPU || tensor.device.device_type == kDLCUDA,
-            "Pose and scale columns require CPU or CUDA storage");
+    // Modified for the HIP port: accept kDLROCM GPU pose/scale columns under HIP.
+    require(tensor.device.device_type == kDLCPU || tensor.device.device_type == kDLCUDA
+#if PX_GPU_BACKEND_HIP
+                || tensor.device.device_type == kDLROCM
+#endif
+            ,
+            "Pose and scale columns require CPU or GPU storage");
     return tensor;
 }
 
@@ -441,7 +446,12 @@ OvStageOutputResult writeWorldTransformsToOvstage(ovphysx_instance_handle_t inst
                 std::unique_ptr<CacheEntry> entry(new CacheEntry);
                 entry->paths = state.paths;
                 entry->device = positions.device;
-                if (entry->device.device_type == kDLCUDA)
+                // Modified for the HIP port: handle kDLROCM device columns under HIP.
+                if (entry->device.device_type == kDLCUDA
+#if PX_GPU_BACKEND_HIP
+                    || entry->device.device_type == kDLROCM
+#endif
+                )
                 {
                     std::string error;
                     entry->cuda.reset(new detail::OutputCudaBuffers);

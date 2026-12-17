@@ -1576,7 +1576,12 @@ bool finalizeGroup(ReadSession& s,
         // session records one completion event per CUDA context and publishes that event through
         // data.cuda_sync when the group is fetched.
         t0.data = g.deviceData;
+        // Modified for the HIP port: emit kDLROCM for HIP device columns.
+#if PX_GPU_BACKEND_HIP
+        t0.device = DLDevice{ kDLROCM, g.deviceOrdinal };
+#else
         t0.device = DLDevice{ kDLCUDA, g.deviceOrdinal };
+#endif
     }
     else
     {
@@ -8930,8 +8935,13 @@ void buildDeformableGroups(ReadSession& s,
                 const PxU32 i = rows[r];
                 g.shapes.push_back(static_cast<int64_t>(ce.view->pointCountFor(i)));
                 DLTensor t{};
+                // Modified for the HIP port: emit kDLROCM for HIP device columns.
                 t.data = reinterpret_cast<void*>(base + size_t(ce.view->setOffsetFloats(i)) * sizeof(float));
+#if PX_GPU_BACKEND_HIP
+                t.device = DLDevice{ kDLROCM, devOrd };
+#else
                 t.device = DLDevice{ kDLCUDA, devOrd };
+#endif
                 t.ndim = 1;
                 t.dtype = DLDataType{ kDLFloat, 32, 3 };
                 t.shape = nullptr; // patched to &g.shapes[r] at fetch, where the address is stable
@@ -8966,8 +8976,13 @@ void buildDeformableGroups(ReadSession& s,
             {
                 g.shapes.push_back(static_cast<int64_t>(ktNodeCounts[r]));
                 DLTensor t{};
+                // Modified for the HIP port: emit kDLROCM for HIP device columns.
                 t.data = reinterpret_cast<void*>(ktColumnBase + ktOffsetFloats[r] * sizeof(float));
+#if PX_GPU_BACKEND_HIP
+                t.device = DLDevice{ kDLROCM, devOrd };
+#else
                 t.device = DLDevice{ kDLCUDA, devOrd };
+#endif
                 t.ndim = 1;
                 t.dtype = DLDataType{ kDLFloat, 32, 4 };
                 t.shape = nullptr; // patched to &g.shapes[r] at fetch, where the address is stable
@@ -9487,8 +9502,13 @@ void buildDeformableSkinMeshGroups(ReadSession& s,
             const PxU32 i = rows[r];
             g.shapes.push_back(static_cast<int64_t>(ce.view->pointCountFor(i)));
             DLTensor t{};
+            // Modified for the HIP port: emit kDLROCM for HIP device columns.
             t.data = reinterpret_cast<void*>(columnBase + size_t(ce.view->setOffsetFloats(i)) * sizeof(float));
+#if PX_GPU_BACKEND_HIP
+            t.device = DLDevice{ kDLROCM, devOrd };
+#else
             t.device = DLDevice{ kDLCUDA, devOrd };
+#endif
             t.ndim = 1;
             t.dtype = DLDataType{ kDLFloat, 32, 3 };
             t.shape = nullptr; // patched to &g.shapes[r] at fetch, where the address is stable
@@ -10195,8 +10215,13 @@ void buildParticleGroups(ReadSession& s,
                 const PxU32 i = rows[r];
                 g.shapes.push_back(static_cast<int64_t>(ce.view->pointCountFor(i)));
                 DLTensor t{};
+                // Modified for the HIP port: emit kDLROCM for HIP device columns.
                 t.data = reinterpret_cast<void*>(base + size_t(ce.view->setOffsetFloats(i)) * sizeof(float));
+#if PX_GPU_BACKEND_HIP
+                t.device = DLDevice{ kDLROCM, devOrd };
+#else
                 t.device = DLDevice{ kDLCUDA, devOrd };
+#endif
                 t.ndim = 1;
                 t.dtype = DLDataType{ kDLFloat, 32, 3 };
                 t.shape = nullptr; // patched to &g.shapes[r] at fetch, where the address is stable
@@ -11119,8 +11144,13 @@ bool publishArrayRuns(ReadSession& s,
         present.push_back(rows[r]);
         g.shapes.push_back(static_cast<int64_t>(n));
         DLTensor t{};
+        // Modified for the HIP port: emit kDLROCM for HIP device columns.
         t.data = reinterpret_cast<void*>(base + rowStart * elementBytes);
+#if PX_GPU_BACKEND_HIP
+        t.device = ctxMgr ? DLDevice{ kDLROCM, devOrd } : DLDevice{ kDLCPU, 0 };
+#else
         t.device = ctxMgr ? DLDevice{ kDLCUDA, devOrd } : DLDevice{ kDLCPU, 0 };
+#endif
         t.ndim = 1;
         t.dtype = type;
         t.shape = nullptr; // patched to &g.shapes[i] at fetch, where the address is stable
@@ -13600,9 +13630,15 @@ bool sdfTensorExtents(const DLTensor* t, const char* name, int64_t lanes, int64_
         why = std::string(name) + " must be float32";
         return false;
     }
-    if (t->device.device_type != kDLCUDA && t->device.device_type != kDLCUDAManaged)
+    // Modified for the HIP port: accept kDLROCM for HIP SDF evaluation tensors.
+    const bool isGpuSdfTensor = t->device.device_type == kDLCUDA || t->device.device_type == kDLCUDAManaged
+#if PX_GPU_BACKEND_HIP
+                                || t->device.device_type == kDLROCM
+#endif
+        ;
+    if (!isGpuSdfTensor)
     {
-        why = std::string(name) + " must be on a CUDA device";
+        why = std::string(name) + " must be on a GPU device";
         return false;
     }
     // Bounded before any arithmetic on them: the stride check below multiplies the extents.

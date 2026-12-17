@@ -3363,7 +3363,12 @@ TEST_F(TensorBindingCpuTest, CpuOnlyCudaTensorRejected) {
     DLTensor host_mask = fake_gpu_mask;
     host_mask.device = {kDLCPU, 0};
 
+    // Modified for the HIP port: also verify kDLROCM rejection in CPU-only mode under HIP.
+#if defined(PX_GPU_BACKEND_HIP)
+    const DLDeviceType cuda_device_types[] = {kDLROCM, kDLCUDA, kDLCUDAManaged};
+#else
     const DLDeviceType cuda_device_types[] = {kDLCUDA, kDLCUDAManaged};
+#endif
     for (DLDeviceType device_type : cuda_device_types)
     {
         fake_gpu_tensor.device = {device_type, 0};
@@ -3979,7 +3984,8 @@ TEST_F(TensorBindingGpuTest, NativeDeviceReportsCudaStateAndCpuProperty)
     DLDevice stateDevice{ kDLExtDev, -1 };
     ASSERT_EQ(ovphysx_get_tensor_binding_native_device(m_handle, stateBinding, &stateDevice).status,
               OVPHYSX_API_SUCCESS);
-    EXPECT_EQ(stateDevice.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    EXPECT_EQ(stateDevice.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     EXPECT_EQ(stateDevice.device_id, 0);
 
     desc.tensor_type = OVPHYSX_TENSOR_ARTICULATION_DOF_STIFFNESS_F32;
@@ -7053,7 +7059,8 @@ TEST_F(TensorBindingGpuTest, HostPropertiesSurviveSiblingDisableAndRowRefresh)
     EXPECT_EQ(masses, initialMasses);
     DLDevice poseDevice{};
     ASSERT_EQ(ovphysx_get_tensor_binding_native_device(m_handle, pose, &poseDevice).status, OVPHYSX_API_SUCCESS);
-    EXPECT_EQ(poseDevice.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    EXPECT_EQ(poseDevice.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     int64_t poseShape[] = {propertyShape[0], 7};
     DLTensor poseTensor{};
     poseTensor.data = allocGpuBuffer(masses.size() * 7 * sizeof(float), pose);
@@ -7156,7 +7163,8 @@ TEST_F(TensorBindingGpuTest, GpuRigidBodyDisableSimulationStopsSimulation) {
     EXPECT_EQ(ovphysx_write_tensor_binding(m_handle, disable_binding, &flag_t, nullptr).status, OVPHYSX_API_NOT_FOUND);
     DLDevice poseDevice{};
     ASSERT_EQ(ovphysx_get_tensor_binding_native_device(m_handle, pose_binding, &poseDevice).status, OVPHYSX_API_SUCCESS);
-    EXPECT_EQ(poseDevice.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    EXPECT_EQ(poseDevice.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     // The sibling pose binding invalidates on the next DirectGPU op, when the refresh
     // detects the missing rows. The first read may surface ERROR, later reads NOT_FOUND.
     {

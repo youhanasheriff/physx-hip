@@ -27,6 +27,29 @@ enum class DLConvertError
     ByteOffsetOverflow
 };
 
+// Modified for the HIP port: native GPU DLPack device helpers (kDLROCM on HIP, kDLCUDA on CUDA).
+#if PX_GPU_BACKEND_HIP
+constexpr DLDeviceType kNativeGpuDLDevice = kDLROCM;
+inline bool isGpuDLDevice(DLDeviceType type)
+{
+    return type == kDLROCM || type == kDLCUDA || type == kDLCUDAManaged;
+}
+inline bool isHostDLDevice(DLDeviceType type)
+{
+    return type == kDLCPU || type == kDLROCMHost || type == kDLCUDAHost;
+}
+#else
+constexpr DLDeviceType kNativeGpuDLDevice = kDLCUDA;
+inline bool isGpuDLDevice(DLDeviceType type)
+{
+    return type == kDLCUDA || type == kDLCUDAManaged;
+}
+inline bool isHostDLDevice(DLDeviceType type)
+{
+    return type == kDLCPU || type == kDLCUDAHost;
+}
+#endif
+
 // Convert DLTensor to TensorDesc with detailed error reporting.
 // TensorAPI requires contiguous C-order layout.
 inline DLConvertError dlToTensorDesc(const DLTensor* dl, omni::physics::tensors::TensorDesc& out)
@@ -44,10 +67,16 @@ inline DLConvertError dlToTensorDesc(const DLTensor* dl, omni::physics::tensors:
     {
         case kDLCPU:
         case kDLCUDAHost:
+#if PX_GPU_BACKEND_HIP
+        case kDLROCMHost:
+#endif
             out.device = -1;
             break;
         case kDLCUDA:
         case kDLCUDAManaged:
+#if PX_GPU_BACKEND_HIP
+        case kDLROCM:
+#endif
             if (dl->device.device_id < 0)
                 return DLConvertError::UnsupportedDevice;
             out.device = dl->device.device_id;

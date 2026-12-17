@@ -1317,7 +1317,9 @@ TEST_F(WorkerLifecycle, TwoInstancesOneContextCaptureGpuTest)
     ASSERT_NE(fetched.group, nullptr);
     const ovstage_map_group_t& group = *fetched.group;
     ASSERT_GT(group.data.tensor_count, 0u);
-    ASSERT_EQ(group.data.tensors[0].device.device_type, kDLCUDA) << "DirectGPU write groups live on the device";
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    ASSERT_EQ(group.data.tensors[0].device.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice)
+        << "DirectGPU write groups live on the device";
 
     uintptr_t stream = 0;
     {

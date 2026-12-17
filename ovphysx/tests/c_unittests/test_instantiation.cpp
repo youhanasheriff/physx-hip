@@ -403,7 +403,8 @@ TEST(ActiveCudaGpusAttachTest, DirectGpuHostReadOnNonZeroOrdinal)
     DLDevice bindingDevice{ kDLExtDev, -1 };
     ASSERT_EQ(ovphysx_get_tensor_binding_native_device(handle, binding, &bindingDevice).status,
               OVPHYSX_API_SUCCESS);
-    ASSERT_EQ(bindingDevice.device_type, kDLCUDA);
+    // Modified for the HIP port: expect kDLROCM on HIP builds.
+    ASSERT_EQ(bindingDevice.device_type, ovphysx::test_cuda::kExpectedGpuDLDevice);
     ASSERT_EQ(bindingDevice.device_id, 1)
         << "binding landed on ordinal " << bindingDevice.device_id
         << "; PhysX latches its CUDA device at the first GPU attach in the process, so this "

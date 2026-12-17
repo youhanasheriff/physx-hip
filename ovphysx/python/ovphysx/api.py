@@ -624,8 +624,12 @@ class WriteSession:
                 token = _token(_OVX_INVALID_TOKEN)
             else:
                 token = _stage_dictionary(self._stage).intern_token(attribute)
-            import warp as wp
-            _warn_if_warp_build_breaks_cpu_mode(wp)
+            # Modified for the HIP port: allow kDLROCM / Warp-less read-write via DLPackTensorView.
+            try:
+                import warp as wp
+                _warn_if_warp_build_breaks_cpu_mode(wp)
+            except ImportError:
+                wp = None
             tensors = [self._sdk._dltensor_to_warp_array(data.data.tensors[i], wp, None)
                        for i in range(int(data.data.tensor_count))] if data.data.tensors else []
             # A reused device column may still be read by the commit that last used it; fills issued on Warp's
@@ -6099,8 +6103,12 @@ class PhysX:
             raise
 
     def _materialize_read_group(self, group, object_type, release):
-        import warp as wp
-        _warn_if_warp_build_breaks_cpu_mode(wp)
+        # Modified for the HIP port: allow kDLROCM / Warp-less read sessions via DLPackTensorView.
+        try:
+            import warp as wp
+            _warn_if_warp_build_breaks_cpu_mode(wp)
+        except ImportError:
+            wp = None
         # Physics output groups carry one attribute column.
         if int(group.column_count) != 1 or not group.columns:
             raise RuntimeError("read fetch returned a group without exactly one column")
@@ -6171,10 +6179,22 @@ class PhysX:
 
     @classmethod
     def _u32_warp_array(cls, ptr, n, wp, on_release) -> "object":
-        """Wrap a borrowed uint32 index map as a CPU Warp array, or return None."""
+        """Wrap a borrowed uint32 index map as a CPU Warp array or DLPackTensorView, or return None."""
         if not ptr or n <= 0:
             return None
         address = ctypes.cast(ptr, ctypes.c_void_p).value
+        if wp is None:
+            # Modified for the HIP port: wrap CPU index maps without requiring Warp.
+            from ._dlpack_utils import DLPackTensorView
+            return DLPackTensorView(
+                ptr=int(address),
+                shape=(int(n),),
+                dtype_code=DLDataTypeCode.kDLUInt,
+                dtype_bits=32,
+                device_type=DLDeviceType.kDLCPU,
+                device_id=0,
+                on_release=on_release,
+            )
         return cls._retain_warp_array(
             wp,
             ptr=int(address),
@@ -6185,7 +6205,7 @@ class PhysX:
         )
 
     def _order_warp_stream_after_group(self, g, wp, what: str = "read") -> None:
-        """Make Warp's current stream wait on a CUDA column's producer completion event.
+        """Make Warp's current stream (or HIP default stream for kDLROCM) wait on a producer completion event.
 
         ``g`` is a read column or a write group; either carries the ``data`` payload.
 
@@ -6201,7 +6221,19 @@ class PhysX:
         # its tensors). Re-checking every tensor here would cost O(tensor_count) per read on array
         # groups, one tensor per prim, to verify something the producer guarantees structurally.
         device = g.data.tensors[0].device
-        if _dl_int(device.device_type) != DLDeviceType.kDLCUDA:
+        dev_type = _dl_int(device.device_type)
+        # Modified for the HIP port: order HIP default stream after kDLROCM completion event without Warp.
+        if dev_type == DLDeviceType.kDLROCM:
+            result = self._lib.ovphysx_internal_cuda_stream_wait_event(
+                ctypes.c_void_p(0), ctypes.c_void_p(cuda_wait_event)
+            )
+            if result.status != ApiStatus.SUCCESS:
+                raise RuntimeError(
+                    f"ovphysx {what} could not order HIP default stream after the "
+                    f"completion event: {self._get_last_error()}"
+                )
+            return
+        if dev_type != DLDeviceType.kDLCUDA or wp is None:
             return
         # The private wait uses the calling thread's current CUDA context. ScopedDevice
         # selects it, and get_stream preserves the caller's wp.ScopedStream override.
@@ -6269,12 +6301,32 @@ class PhysX:
                 f"ovphysx column has unsupported DLPack dtype "
                 f"(code={code}, bits={bits}, lanes={lanes}); cannot expose it as a Warp array"
             )
-        warp_dtype = getattr(wp, dtype_name)
         ndim = int(t.ndim)
         shape = [int(t.shape[i]) for i in range(ndim)]
         total = math.prod(shape) * lanes
         out_shape = tuple(shape + ([lanes] if lanes > 1 else []))
 
+        # Modified for the HIP port: expose kDLROCM columns (and Warp-less CPU columns) as zero-copy DLPackTensorView.
+        dev_type = _dl_int(t.device.device_type)
+        if dev_type == DLDeviceType.kDLROCM or wp is None:
+            if dev_type not in (DLDeviceType.kDLCPU, DLDeviceType.kDLROCM):
+                raise TypeError(
+                    f"ovphysx column has unsupported DLPack device type {dev_type}; "
+                    "the Python frontend supports CPU, CUDA, and ROCm"
+                )
+            from ._dlpack_utils import DLPackTensorView
+            address = _dltensor_data_ptr(t) if (total > 0 and t.data) else 0
+            return DLPackTensorView(
+                ptr=address,
+                shape=out_shape,
+                dtype_code=code,
+                dtype_bits=bits,
+                device_type=dev_type,
+                device_id=_dl_int(t.device.device_id),
+                on_release=on_release,
+            )
+
+        warp_dtype = getattr(wp, dtype_name)
         device = _warp_device(t.device)
 
         if total == 0 or not t.data:

@@ -98,11 +98,12 @@ static omni::physx::IOptionalCuda* getOptionalCuda()
 
 static ovphysx_result_t validateProcessTensorDevice(const DLTensor* tensor, const char* op)
 {
+    // Modified for the HIP port: reject kDLROCM as well in process-wide CPU-only mode.
     if (isProcessGpuDisabled() && tensor &&
-        (tensor->device.device_type == kDLCUDA || tensor->device.device_type == kDLCUDAManaged))
+        ovphysx::internal::isGpuDLDevice(tensor->device.device_type))
     {
         return set_error(OVPHYSX_API_DEVICE_MISMATCH,
-                         std::string(op) + ": CUDA tensor is not allowed in process-wide CPU-only mode");
+                         std::string(op) + ": GPU tensor is not allowed in process-wide CPU-only mode");
     }
     return success();
 }
@@ -1415,23 +1416,21 @@ ovphysx_result_t validateTensorDevice(const DLTensor* tensor, const TensorBindin
     const int expectedDevice = getBindingNativeDeviceOrdinal(binding);
     
     // Map DLPack device type to TensorAPI convention (-1 = CPU, >=0 = GPU ordinal)
+    // Modified for the HIP port: accept kDLROCM / kDLROCMHost under HIP.
     int tensorDevice;
-    switch (tensor->device.device_type)
+    if (ovphysx::internal::isHostDLDevice(tensor->device.device_type))
     {
-        case kDLCPU:
-        case kDLCUDAHost:  // Pinned host memory maps to CPU
-            tensorDevice = -1;
-            break;
-        case kDLCUDA:
-        case kDLCUDAManaged:  // CUDA and unified memory map to GPU
-            tensorDevice = tensor->device.device_id;
-            break;
-        default:
-            {
-                std::ostringstream oss;
-                oss << op << ": unsupported tensor device type " << static_cast<int>(tensor->device.device_type);
-                return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
-            }
+        tensorDevice = -1;
+    }
+    else if (ovphysx::internal::isGpuDLDevice(tensor->device.device_type))
+    {
+        tensorDevice = tensor->device.device_id;
+    }
+    else
+    {
+        std::ostringstream oss;
+        oss << op << ": unsupported tensor device type " << static_cast<int>(tensor->device.device_type);
+        return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
     }
     
     if (tensorDevice != expectedDevice)
@@ -1520,24 +1519,22 @@ static ovphysx_result_t stageTensorForWrite(
     TensorStagingInfo& outStaging,
     const char* op)
 {
+    // Modified for the HIP port: accept kDLROCM / kDLROCMHost under HIP.
     int tensorLogicalDevice = -1;
-    switch (tensor->device.device_type)
+    if (ovphysx::internal::isHostDLDevice(tensor->device.device_type))
     {
-        case kDLCPU:
-        case kDLCUDAHost:
-            tensorLogicalDevice = -1;
-            break;
-        case kDLCUDA:
-        case kDLCUDAManaged:
-            tensorLogicalDevice = tensor->device.device_id;
-            break;
-        default:
-        {
-            std::ostringstream oss;
-            oss << op << ": unsupported tensor device type "
-                << static_cast<int>(tensor->device.device_type);
-            return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
-        }
+        tensorLogicalDevice = -1;
+    }
+    else if (ovphysx::internal::isGpuDLDevice(tensor->device.device_type))
+    {
+        tensorLogicalDevice = tensor->device.device_id;
+    }
+    else
+    {
+        std::ostringstream oss;
+        oss << op << ": unsupported tensor device type "
+            << static_cast<int>(tensor->device.device_type);
+        return set_error(OVPHYSX_API_INVALID_ARGUMENT, oss.str());
     }
 
     // Same-device: no staging needed.
@@ -1932,7 +1929,8 @@ OVPHYSX_API ovphysx_result_t ovphysx_get_tensor_binding_native_device(
         deviceOrdinal = getBindingNativeDeviceOrdinal(binding);
     }
 
-    out_device->device_type = deviceOrdinal < 0 ? kDLCPU : kDLCUDA;
+    // Modified for the HIP port: report kDLROCM on HIP builds.
+    out_device->device_type = deviceOrdinal < 0 ? kDLCPU : ovphysx::internal::kNativeGpuDLDevice;
     out_device->device_id = deviceOrdinal < 0 ? 0 : deviceOrdinal;
     return success();
 }
@@ -2097,20 +2095,15 @@ OVPHYSX_API ovphysx_result_t ovphysx_read_tensor_binding(
     // and two different GPU ordinals are rejected by validateTensorDevice.
     const int bindingDeviceOrdinal = getBindingNativeDeviceOrdinal(binding);
 
+    // Modified for the HIP port: accept kDLROCM / kDLROCMHost under HIP.
     int dstLogicalDevice = -1;
-    switch (dst_tensor->device.device_type)
+    if (ovphysx::internal::isHostDLDevice(dst_tensor->device.device_type))
     {
-        case kDLCPU:
-        case kDLCUDAHost:
-            dstLogicalDevice = -1;
-            break;
-        case kDLCUDA:
-        case kDLCUDAManaged:
-            dstLogicalDevice = dst_tensor->device.device_id;
-            break;
-        default:
-            // Left at -1. validateTensorDevice reports the unsupported device type.
-            break;
+        dstLogicalDevice = -1;
+    }
+    else if (ovphysx::internal::isGpuDLDevice(dst_tensor->device.device_type))
+    {
+        dstLogicalDevice = dst_tensor->device.device_id;
     }
 
     const bool needGpuStaging = (bindingDeviceOrdinal >= 0 && dstLogicalDevice == -1);
@@ -2612,7 +2605,8 @@ static ovphysx_result_t write_tensor_binding_locked(
     const DLTensor* effective_index_tensor = index_tensor;
     if (index_tensor && index_tensor->dtype.code == kDLInt && index_tensor->dtype.bits == 64)
     {
-        if (index_tensor->device.device_type != kDLCPU && index_tensor->device.device_type != kDLCUDAHost)
+        // Modified for the HIP port: accept kDLROCMHost as pinned host memory under HIP.
+        if (!ovphysx::internal::isHostDLDevice(index_tensor->device.device_type))
             return set_error(OVPHYSX_API_INVALID_ARGUMENT,
                              "int64 index_tensor must be CPU-resident; GPU int64 not supported -- "
                              "convert to int32 before calling ovphysx_write_tensor_binding");

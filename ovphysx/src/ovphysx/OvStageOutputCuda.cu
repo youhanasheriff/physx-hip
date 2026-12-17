@@ -197,7 +197,13 @@ bool OutputCudaBuffers::compose(const ovstage_read_column_t& positionColumn,
     for (const ovstage_read_column_t* column : columns)
     {
         const DLDevice device = column->data.tensors[0].device;
-        if (!mInvalidPose || device.device_type != kDLCUDA || device.device_id != mDevice)
+        // Modified for the HIP port: accept kDLROCM device columns under HIP.
+        const bool isGpuDevice = device.device_type == kDLCUDA
+#if PX_GPU_BACKEND_HIP
+                                 || device.device_type == kDLROCM
+#endif
+            ;
+        if (!mInvalidPose || !isGpuDevice || device.device_id != mDevice)
         {
             error = "Pose and scale columns do not match the CUDA output buffer device";
             return false;
