@@ -23,11 +23,12 @@
 #include <vector>
 
 static int gFailures = 0;
-static int gChecks = 0;
+static int gSemanticChecks = 0;
+static int gHipCalls = 0;
 
 #define CHECK(cond, ...)                                  \
 	do {                                                  \
-		++gChecks;                                        \
+		++gSemanticChecks;                                \
 		if (!(cond)) {                                    \
 			++gFailures;                                  \
 			std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); \
@@ -39,7 +40,7 @@ static int gChecks = 0;
 #define HIP_OK(call)                                                                   \
 	do {                                                                               \
 		hipError_t e_ = (call);                                                        \
-		++gChecks;                                                                     \
+		++gHipCalls;                                                                   \
 		if (e_ != hipSuccess) {                                                        \
 			++gFailures;                                                               \
 			std::printf("  FAIL %s:%d: %s -> %d (%s)\n", __FILE__, __LINE__, #call, int(e_), hipGetErrorString(e_)); \
@@ -156,14 +157,17 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
-	hipFunction_t fWarp = nullptr, fShift = nullptr, fScan = nullptr, fAtomics = nullptr, fArgs = nullptr, fMissing = nullptr;
+	hipFunction_t fWarp = nullptr, fShift = nullptr, fScan = nullptr, fAtomics = nullptr, fArgs = nullptr;
+	hipFunction_t fPtxShifts = nullptr, fDivergent = nullptr, fMissing = nullptr;
 	HIP_OK(hipModuleGetFunction(&fWarp, module, "probeWarp"));
 	HIP_OK(hipModuleGetFunction(&fShift, module, "probeShift"));
 	HIP_OK(hipModuleGetFunction(&fScan, module, "probeSharedScan"));
 	HIP_OK(hipModuleGetFunction(&fAtomics, module, "probeAtomics"));
 	HIP_OK(hipModuleGetFunction(&fArgs, module, "probeArgs"));
+	HIP_OK(hipModuleGetFunction(&fPtxShifts, module, "probePtxShifts"));
+	HIP_OK(hipModuleGetFunction(&fDivergent, module, "probeDivergentWarp"));
 	CHECK(hipModuleGetFunction(&fMissing, module, "noSuchKernel") != hipSuccess, "lookup of a missing kernel must fail");
-	std::printf("  loaded %zu bytes, 5 kernels found by name\n", image.size());
+	std::printf("  loaded %zu bytes, 7 kernels found by name\n", image.size());
 
 	// ---- streams and events
 	hipStream_t stream = nullptr, stream2 = nullptr;
@@ -416,6 +420,101 @@ int main(int argc, char** argv)
 		HIP_OK(hipFree(dOut)); HIP_OK(hipFree(dDesc));
 	}
 
+	// ---- probePtxShifts: PTX clamped-shift semantics on 32-bit and 64-bit variable shifts
+	std::printf("[PTX shift semantics pass]\n");
+	{
+		const std::vector<unsigned int> amounts = {0, 1, 7, 15, 31, 32, 33, 40, 63, 64, 65, 100};
+		unsigned int n = static_cast<unsigned int>(amounts.size());
+		unsigned int* dAmt = deviceAlloc<unsigned int>(n);
+		unsigned int* dShl32 = deviceAlloc<unsigned int>(n);
+		unsigned int* dLshr32 = deviceAlloc<unsigned int>(n);
+		int* dAshr32 = deviceAlloc<int>(n);
+		unsigned long long* dShl64 = deviceAlloc<unsigned long long>(n);
+		unsigned long long* dLshr64 = deviceAlloc<unsigned long long>(n);
+		long long* dAshr64 = deviceAlloc<long long>(n);
+
+		HIP_OK(hipMemcpyHtoD(hipDeviceptr_t(dAmt), const_cast<unsigned int*>(amounts.data()), n * sizeof(unsigned int)));
+		void* params[] = {&dAmt, &n, &dShl32, &dLshr32, &dAshr32, &dShl64, &dLshr64, &dAshr64};
+		HIP_OK(hipModuleLaunchKernel(fPtxShifts, 1, 1, 1, 32, 1, 1, 0, stream, params, nullptr));
+		HIP_OK(hipStreamSynchronize(stream));
+
+		std::vector<unsigned int> shl32(n), lshr32(n);
+		std::vector<int> ashr32(n);
+		std::vector<unsigned long long> shl64(n), lshr64(n);
+		std::vector<long long> ashr64(n);
+		HIP_OK(hipMemcpyDtoH(shl32.data(), hipDeviceptr_t(dShl32), n * sizeof(unsigned int)));
+		HIP_OK(hipMemcpyDtoH(lshr32.data(), hipDeviceptr_t(dLshr32), n * sizeof(unsigned int)));
+		HIP_OK(hipMemcpyDtoH(ashr32.data(), hipDeviceptr_t(dAshr32), n * sizeof(int)));
+		HIP_OK(hipMemcpyDtoH(shl64.data(), hipDeviceptr_t(dShl64), n * sizeof(unsigned long long)));
+		HIP_OK(hipMemcpyDtoH(lshr64.data(), hipDeviceptr_t(dLshr64), n * sizeof(unsigned long long)));
+		HIP_OK(hipMemcpyDtoH(ashr64.data(), hipDeviceptr_t(dAshr64), n * sizeof(long long)));
+
+		const unsigned int u32 = 0x80000001u;
+		const int s32 = static_cast<int>(0x80000002u);
+		const unsigned long long u64 = 0x8000000000000001ull;
+		const long long s64 = static_cast<long long>(0x8000000000000002ull);
+		unsigned int bad = 0;
+		for (unsigned int i = 0; i < n; ++i)
+		{
+			const unsigned int s = amounts[i];
+			const unsigned int expShl32 = s >= 32 ? 0u : (u32 << s);
+			const unsigned int expLshr32 = s >= 32 ? 0u : (u32 >> s);
+			const int expAshr32 = s >= 32 ? -1 : (s32 >> s);
+			const unsigned long long expShl64 = s >= 64 ? 0ull : (u64 << s);
+			const unsigned long long expLshr64 = s >= 64 ? 0ull : (u64 >> s);
+			const long long expAshr64 = s >= 64 ? -1ll : (s64 >> s);
+			if (shl32[i] != expShl32 || lshr32[i] != expLshr32 || ashr32[i] != expAshr32 ||
+				shl64[i] != expShl64 || lshr64[i] != expLshr64 || ashr64[i] != expAshr64)
+				++bad;
+		}
+		CHECK(bad == 0, "%u of %u PTX shift edge cases failed", bad, n);
+		HIP_OK(hipFree(dAmt)); HIP_OK(hipFree(dShl32)); HIP_OK(hipFree(dLshr32)); HIP_OK(hipFree(dAshr32));
+		HIP_OK(hipFree(dShl64)); HIP_OK(hipFree(dLshr64)); HIP_OK(hipFree(dAshr64));
+	}
+
+	// ---- probeDivergentWarp: partial-wave shuffles, subwarp width-8 scan, __syncwarp smem
+	std::printf("[divergent warp / subwarp / __syncwarp]\n");
+	{
+		const unsigned int n = 32;
+		std::vector<unsigned int> hIn(n);
+		for (unsigned int i = 0; i < n; ++i)
+			hIn[i] = i + 1u;
+
+		unsigned int* dIn = deviceAlloc<unsigned int>(n);
+		unsigned int* dHalf = deviceAlloc<unsigned int>(n);
+		unsigned int* dSub8 = deviceAlloc<unsigned int>(n);
+		unsigned int* dExch = deviceAlloc<unsigned int>(n);
+		HIP_OK(hipMemcpyHtoD(hipDeviceptr_t(dIn), hIn.data(), n * sizeof(unsigned int)));
+
+		void* params[] = {&dIn, &dHalf, &dSub8, &dExch};
+		HIP_OK(hipModuleLaunchKernel(fDivergent, 1, 1, 1, 32, 1, 1, 0, stream, params, nullptr));
+		HIP_OK(hipStreamSynchronize(stream));
+
+		std::vector<unsigned int> half(n), sub8(n), exch(n);
+		HIP_OK(hipMemcpyDtoH(half.data(), hipDeviceptr_t(dHalf), n * sizeof(unsigned int)));
+		HIP_OK(hipMemcpyDtoH(sub8.data(), hipDeviceptr_t(dSub8), n * sizeof(unsigned int)));
+		HIP_OK(hipMemcpyDtoH(exch.data(), hipDeviceptr_t(dExch), n * sizeof(unsigned int)));
+
+		unsigned int badHalf = 0, badSub8 = 0, badExch = 0;
+		const unsigned int expLower16Sum = 16u * 17u / 2u; // 1 + 2 + ... + 16 = 136
+		for (unsigned int i = 0; i < n; ++i)
+		{
+			const unsigned int expHalf = i < 16 ? expLower16Sum : 0u;
+			if (half[i] != expHalf) ++badHalf;
+
+			const unsigned int segBase = (i / 8u) * 8u;
+			unsigned int expScan = 0;
+			for (unsigned int k = segBase; k <= i; ++k) expScan += hIn[k];
+			if (sub8[i] != expScan) ++badSub8;
+
+			if (exch[i] != hIn[31u - i] + 7u) ++badExch;
+		}
+		CHECK(badHalf == 0, "%u of 32 partial-wave reduction lanes differ", badHalf);
+		CHECK(badSub8 == 0, "%u of 32 subwarp-8 scan lanes differ", badSub8);
+		CHECK(badExch == 0, "%u of 32 __syncwarp smem exchange lanes differ", badExch);
+		HIP_OK(hipFree(dIn)); HIP_OK(hipFree(dHalf)); HIP_OK(hipFree(dSub8)); HIP_OK(hipFree(dExch));
+	}
+
 	// ---- teardown in the order CudaCtxMgr does it
 	HIP_OK(hipEventDestroy(event));
 	HIP_OK(hipStreamDestroy(stream));
@@ -423,6 +522,6 @@ int main(int argc, char** argv)
 	HIP_OK(hipModuleUnload(module));
 	HIP_OK(hipCtxDestroy(ctx));
 
-	std::printf("---\n%d checks, %d failed\n", gChecks, gFailures);
+	std::printf("---\n%d semantic checks, %d HIP API calls, %d failed\n", gSemanticChecks, gHipCalls, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

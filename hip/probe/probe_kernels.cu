@@ -154,3 +154,74 @@ extern "C" __global__ void probeCountFilled(const unsigned int* in, unsigned int
 	if (gid < n && in[gid] == value + gid)
 		atomicAdd(count, 1u);
 }
+
+// Variable shifts at boundary and out-of-range shift counts (PTX semantics: oversized
+// logical shifts yield 0, oversized arithmetic right shifts smear the sign bit).
+// Compiled with libPxPtxSemantics.so, the same pass used for PhysX kernels.
+extern "C" __global__ void probePtxShifts(
+	const unsigned int* amounts, unsigned int n,
+	unsigned int* outShl32, unsigned int* outLshr32, int* outAshr32,
+	unsigned long long* outShl64, unsigned long long* outLshr64, long long* outAshr64)
+{
+	const unsigned int gid = blockIdx.x * blockDim.x + threadIdx.x;
+	if (gid >= n)
+		return;
+
+	const unsigned int s = amounts[gid];
+	const unsigned int u32 = 0x80000001u;
+	const int s32 = static_cast<int>(0x80000002u);
+	const unsigned long long u64 = 0x8000000000000001ull;
+	const long long s64 = static_cast<long long>(0x8000000000000002ull);
+
+	outShl32[gid] = u32 << s;
+	outLshr32[gid] = u32 >> s;
+	outAshr32[gid] = s32 >> s;
+	outShl64[gid] = u64 << s;
+	outLshr64[gid] = u64 >> s;
+	outAshr64[gid] = s64 >> s;
+}
+
+// Divergent partial-wave operations, subwarp shuffles (width 8 / 16) and __syncwarp
+// shared-memory producer/consumer exchange (matching patterns in RadixSort.cuh & reduction.cuh).
+extern "C" __global__ void probeDivergentWarp(
+	const unsigned int* in,
+	unsigned int* outHalfMaskSum,
+	unsigned int* outSubwarp8Scan,
+	unsigned int* outSyncwarpExchange)
+{
+	__shared__ unsigned int smem[32];
+	const unsigned int lane = threadIdx.x & (WARP_SIZE - 1);
+	const unsigned int gid = blockIdx.x * blockDim.x + threadIdx.x;
+	const unsigned int v = in[gid];
+
+	// 1. Partial-wave (lower 16 lanes) reduction inside a divergent branch.
+	unsigned int halfSum = 0;
+	if (lane < 16)
+	{
+		unsigned int acc = v;
+		acc += __shfl_xor_sync(0x0000ffffu, acc, 8, 16);
+		acc += __shfl_xor_sync(0x0000ffffu, acc, 4, 16);
+		acc += __shfl_xor_sync(0x0000ffffu, acc, 2, 16);
+		acc += __shfl_xor_sync(0x0000ffffu, acc, 1, 16);
+		halfSum = acc;
+	}
+	outHalfMaskSum[gid] = halfSum;
+
+	// 2. Width-8 subwarp inclusive prefix sum using __shfl_up_sync with width=8.
+	unsigned int scan = v;
+	unsigned int up1 = __shfl_up_sync(FULL_MASK, scan, 1, 8);
+	if ((lane & 7u) >= 1u) scan += up1;
+	unsigned int up2 = __shfl_up_sync(FULL_MASK, scan, 2, 8);
+	if ((lane & 7u) >= 2u) scan += up2;
+	unsigned int up4 = __shfl_up_sync(FULL_MASK, scan, 4, 8);
+	if ((lane & 7u) >= 4u) scan += up4;
+	outSubwarp8Scan[gid] = scan;
+
+	// 3. Shared-memory producer/consumer guarded by __syncwarp().
+	if (blockIdx.x == 0)
+	{
+		smem[lane] = v + 7u;
+		__syncwarp();
+		outSyncwarpExchange[lane] = smem[31u - lane];
+	}
+}
