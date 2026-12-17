@@ -159,10 +159,13 @@ namespace pxhip
 
 // ---- driver API
 
-// Two settings of the HIP runtime have to differ from its defaults for PhysX to work. The runtime reads
-// its environment once, on the first HIP call of the process, so both calls PhysX can make first go
-// through configureRuntime(). A value the user has set is left alone. PORTING.md section 8 has the
-// measurements behind both.
+// Two settings of the HIP runtime have to differ from its defaults for PhysX to work on affected
+// GPUs. The runtime reads its environment once, on the first HIP call of the process, so
+// configureRuntime() runs both at library load (via constructor) and before cuInit / cuDriverGetVersion.
+// A value the user has already set is always left alone. If another library (such as PyTorch-ROCm)
+// initializes HIP before libPhysXGpu_64.so is loaded, set AMD_OPT_FLUSH / GPU_MAX_HW_QUEUES in the
+// process environment before that first HIP call. Set PX_HIP_LOG_CONFIG=1 to print effective values.
+// PORTING.md section 8 has the measurements behind both settings.
 //
 // AMD_OPT_FLUSH. By default the runtime leaves what a kernel wrote in the GPU's caches and only flushes
 // them to memory when the host waits on the device ("device-scope" fences). On the integrated GPU this
@@ -175,15 +178,62 @@ namespace pxhip
 // priorities (4 by default) plus one for itself, and PhysX uses all three priorities. On the same GPU,
 // which offers 8 compute queues to a process, a PhysX scene that reached 8 stopped for good: one queue
 // was never given a hardware slot while the others were waiting for it. The cap keeps the most queues
-// the process can hold below what the smallest GPU in the machine offers. GPUs with 14 or more queues
-// keep the runtime's default.
+// the process can hold below what the smallest visible GPU offers (respecting HIP_VISIBLE_DEVICES /
+// ROCR_VISIBLE_DEVICES when numeric ordinals are given). GPUs with 14 or more queues keep the runtime's
+// default. On a device reporting 4 or fewer queues, perPriority clamps to 1 and strict headroom is not
+// achievable (3*1 + 1 = 4).
 namespace pxhip
 {
-	// Fewest compute queues any GPU in the machine offers to a process, or 0 if the driver does not say.
+	struct RuntimeConfig
+	{
+		unsigned int minVisibleComputeQueues;
+		unsigned int chosenMaxHwQueues;
+		bool amdOptFlushSetByPort;
+		bool maxHwQueuesSetByPort;
+		bool queueHeadroomSatisfied;
+	};
+
+	// Returns whether a numeric HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES filter selects gpuOrdinal.
+	// If the filter is unset or uses non-numeric tokens (e.g. GPU UUIDs), all GPUs are included.
+	// An explicit empty filter ("") excludes all GPUs.
+	inline bool isGpuOrdinalVisible(int gpuOrdinal, const char* filter)
+	{
+		if (!filter)
+			return true;
+		const char* p = filter;
+		while (*p == ' ' || *p == '\t')
+			++p;
+		if (*p == '\0')
+			return false;
+
+		bool matched = false;
+		while (*p != '\0')
+		{
+			while (*p == ' ' || *p == '\t' || *p == ',')
+				++p;
+			if (*p == '\0')
+				break;
+			char* end = NULL;
+			long idx = strtol(p, &end, 10);
+			if (end == p || (*end != '\0' && *end != ',' && *end != ' ' && *end != '\t'))
+				return true; // Non-numeric selector (e.g. UUID); fall back to scanning all GPUs.
+			if (idx == gpuOrdinal)
+				matched = true;
+			p = end;
+		}
+		return matched;
+	}
+
+	// Fewest compute queues any visible GPU node offers to a process, or 0 if unavailable.
 	inline unsigned int fewestComputeQueues()
 	{
+		const char* visibleFilter = getenv("HIP_VISIBLE_DEVICES");
+		if (!visibleFilter)
+			visibleFilter = getenv("ROCR_VISIBLE_DEVICES");
+
 		unsigned int fewest = 0;
-		for (int node = 0; node < 64; ++node)
+		int gpuOrdinal = 0;
+		for (int node = 0; node < 128; ++node)
 		{
 			char path[96];
 			snprintf(path, sizeof(path), "/sys/class/kfd/kfd/topology/nodes/%d/properties", node);
@@ -192,43 +242,100 @@ namespace pxhip
 				continue;
 
 			char key[64];
-			unsigned long long value;
+			unsigned long long value = 0;
+			unsigned long long simdCount = 0;
+			unsigned long long cpQueues = 0;
 			while (fscanf(file, "%63s %llu", key, &value) == 2)
 			{
-				if (strcmp(key, "num_cp_queues") == 0 && value > 0 && (fewest == 0 || value < fewest))
-					fewest = static_cast<unsigned int>(value);
+				if (strcmp(key, "simd_count") == 0)
+					simdCount = value;
+				else if (strcmp(key, "num_cp_queues") == 0)
+					cpQueues = value;
 			}
 			fclose(file);
+
+			if (simdCount == 0)
+				continue; // CPU topology node.
+
+			const int currentOrdinal = gpuOrdinal++;
+			if (!isGpuOrdinalVisible(currentOrdinal, visibleFilter))
+				continue;
+
+			if (cpQueues > 0 && (fewest == 0 || cpQueues < fewest))
+				fewest = static_cast<unsigned int>(cpQueues);
 		}
 		return fewest;
 	}
 
-	inline void configureRuntime()
+	inline RuntimeConfig configureRuntimeOnce()
 	{
-		static bool configured = false;
-		if (configured)
-			return;
-		configured = true;
+		RuntimeConfig cfg;
+		cfg.minVisibleComputeQueues = fewestComputeQueues();
+		cfg.chosenMaxHwQueues = 0;
+		cfg.amdOptFlushSetByPort = false;
+		cfg.maxHwQueuesSetByPort = false;
+		cfg.queueHeadroomSatisfied = true;
 
-		setenv("AMD_OPT_FLUSH", "0", 0);
+		if (!getenv("AMD_OPT_FLUSH"))
+		{
+			if (setenv("AMD_OPT_FLUSH", "0", 0) == 0)
+				cfg.amdOptFlushSetByPort = true;
+		}
 
 		const unsigned int runtimeDefault = 4;
-		const unsigned int available = fewestComputeQueues();
-		if (available)
+		const unsigned int available = cfg.minVisibleComputeQueues;
+		if (available > 0)
 		{
-			// three priorities, plus the runtime's own queue, must stay below what the GPU offers
+			// Three priorities plus the runtime's own queue: 3 * perPriority + 1 < available.
 			const unsigned int perPriority = available > 4 ? (available - 2) / 3 : 1;
+			cfg.queueHeadroomSatisfied = (3 * perPriority + 1) < available;
 			if (perPriority < runtimeDefault)
 			{
-				char text[16];
-				snprintf(text, sizeof(text), "%u", perPriority);
-				setenv("GPU_MAX_HW_QUEUES", text, 0);
+				cfg.chosenMaxHwQueues = perPriority;
+				if (!getenv("GPU_MAX_HW_QUEUES"))
+				{
+					char text[16];
+					snprintf(text, sizeof(text), "%u", perPriority);
+					if (setenv("GPU_MAX_HW_QUEUES", text, 0) == 0)
+						cfg.maxHwQueuesSetByPort = true;
+				}
 			}
 		}
+
+		const char* logCfg = getenv("PX_HIP_LOG_CONFIG");
+		if (logCfg && logCfg[0] != '\0' && strcmp(logCfg, "0") != 0)
+		{
+			const char* effFlush = getenv("AMD_OPT_FLUSH");
+			const char* effQueues = getenv("GPU_MAX_HW_QUEUES");
+			fprintf(stderr,
+				"[pxhip] AMD_OPT_FLUSH=%s (%s), GPU_MAX_HW_QUEUES=%s (%s), min_visible_cp_queues=%u%s\n",
+				effFlush ? effFlush : "(unset)",
+				cfg.amdOptFlushSetByPort ? "set by port" : "user/default",
+				effQueues ? effQueues : "(unset)",
+				cfg.maxHwQueuesSetByPort ? "set by port" : "user/default",
+				cfg.minVisibleComputeQueues,
+				cfg.queueHeadroomSatisfied ? "" : " [warning: <=4 queues, strict headroom unavailable]");
+		}
+		return cfg;
 	}
+
+	// Thread-safe one-time runtime configuration (C++11 magic static guarantees completion before return).
+	inline const RuntimeConfig& configureRuntime()
+	{
+		static const RuntimeConfig sConfig = configureRuntimeOnce();
+		return sConfig;
+	}
+
+#if defined(__GNUC__) || defined(__clang__)
+	__attribute__((constructor, used))
+	static void autoConfigureRuntimeOnLoad()
+	{
+		(void)configureRuntime();
+	}
+#endif
 }
-inline CUresult cuInit(unsigned int flags) { pxhip::configureRuntime(); return hipInit(flags); }
-inline CUresult cuDriverGetVersion(int* version) { pxhip::configureRuntime(); return hipDriverGetVersion(version); }
+inline CUresult cuInit(unsigned int flags) { (void)pxhip::configureRuntime(); return hipInit(flags); }
+inline CUresult cuDriverGetVersion(int* version) { (void)pxhip::configureRuntime(); return hipDriverGetVersion(version); }
 
 inline CUresult cuDeviceGet(CUdevice* device, int ordinal) { return hipDeviceGet(device, ordinal); }
 inline CUresult cuDeviceGetCount(int* count) { return hipGetDeviceCount(count); }

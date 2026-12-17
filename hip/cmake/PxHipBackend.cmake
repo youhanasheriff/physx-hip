@@ -49,12 +49,16 @@ IF(NOT PX_HIP_ARCHITECTURES)
 	ENDIF()
 	SET(PX_HIP_ARCHITECTURES "${_px_archs}" CACHE STRING "AMD GPU architectures to build kernels for" FORCE)
 ENDIF()
-FOREACH(_arch ${PX_HIP_ARCHITECTURES})
+STRING(REPLACE "," ";" _px_hip_arch_list "${PX_HIP_ARCHITECTURES}")
+LIST(REMOVE_DUPLICATES _px_hip_arch_list)
+SET(_px_hip_arch_flags "")
+FOREACH(_arch ${_px_hip_arch_list})
 	IF(_arch MATCHES "^gfx[89]")
 		MESSAGE(FATAL_ERROR "${_arch} runs 64-lane wavefronts; PhysX kernels need 32-lane wavefronts (gfx10xx and later Radeon parts).")
 	ENDIF()
+	LIST(APPEND _px_hip_arch_flags "--offload-arch=${_arch}")
 ENDFOREACH()
-STRING(REPLACE ";" "," _px_hip_arch_csv "${PX_HIP_ARCHITECTURES}")
+STRING(REPLACE ";" "," _px_hip_arch_csv "${_px_hip_arch_list}")
 MESSAGE(STATUS "PhysX GPU backend: HIP ${hip_VERSION}, device compiler ${PX_HIP_CLANG}, architectures ${_px_hip_arch_csv}")
 
 # Compiler pass that gives kernels PTX's behaviour for oversized shifts; see the source file.
@@ -80,7 +84,7 @@ ADD_CUSTOM_TARGET(PxPtxSemanticsPlugin DEPENDS "${PX_HIP_PTX_PLUGIN}")
 # The kernels cast freely between unrelated pointer types (float4, PxVec3, raw bytes), which
 # nvcc tolerates; clang's type-based alias analysis must be off for them.
 SET(PX_HIP_KERNEL_FLAGS
-	-x hip --cuda-device-only --offload-arch=${_px_hip_arch_csv} -mno-wavefrontsize64
+	-x hip --cuda-device-only ${_px_hip_arch_flags} -mno-wavefrontsize64
 	-std=c++14 -ffp-contract=fast -fno-strict-aliasing -fno-rtti -fno-exceptions -fvisibility=hidden -w
 	-include PxHipDevice.h -fpass-plugin=${PX_HIP_PTX_PLUGIN}
 	CACHE INTERNAL "Compiler flags for PhysX kernels under HIP")
@@ -119,7 +123,7 @@ FUNCTION(px_hip_add_kernels target)
 			COMMAND ${PX_HIP_CLANG} ${PX_HIP_KERNEL_FLAGS} ${_opt}
 				"$<$<BOOL:${_defs}>:-D$<JOIN:${_defs},;-D>>"
 				"$<$<BOOL:${_incs}>:-I$<JOIN:${_incs},;-I>>"
-				-MD -MF "${_co}.d" -MT "${_co}"
+				-Xclang -dependency-file -Xclang "${_co}.d" -Xclang -MT -Xclang "${_co}"
 				"${_cu}" -o "${_co}"
 			DEPENDS "${_cu}" "${PX_HIP_COMPAT_INCLUDE_DIR}/PxHipDevice.h" "${PX_HIP_PTX_PLUGIN}"
 			DEPFILE "${_co}.d"
