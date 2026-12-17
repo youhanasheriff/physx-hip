@@ -20,8 +20,8 @@ ROCm 7.1.
 | GPU-only invariants (GPU SDF 3D textures, PBD fluids, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 invariant suites pass on `gfx1036` |
 | Snippet suite (69 runnable, 4 skipped) | 69 of 69 pass with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8) |
 | Discrete Radeon cards, performance, Windows | untested |
-| ovphysx 0.8.0 (M3: Stages 1-4) | builds and runs on HIP with native `kDLROCM` / `kDLROCMHost` DLPack (169/169 GPU C++ tests across 7 passes, incl. DirectGPU, deformables, articulations, SDF viz, async queue & HIP graph capture/replay; 653/655 CPU tests; Python zero-copy `kDLROCM` DLPack & Warp-less `read_sync`/`write_sync`); 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` |
-| omni.physx Kit extension (M4) | not started |
+| ovphysx 0.8.0 (M3: Stages 1-4 + PyTorch-ROCm) | builds and runs on HIP with native `kDLROCM` / `kDLROCMHost` DLPack (169/169 GPU C++ tests + 653/655 CPU + 9/9 sidecar + 41/41 executor; Python zero-copy `kDLROCM` DLPack & PyTorch `2.13.0+rocm7.1` `torch.from_dlpack` closed-loop step); 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` |
+| omni.physx Kit extension (M4) | deferred (Kit's closed GPU plugins reject non-NVIDIA GPUs; Kit-less `ovphysx` is the AMD path) |
 
 Only GPUs with 32-lane wavefronts are supported: Radeon RX 5000 series and later, and Ryzen
 integrated graphics. AMD Instinct accelerators run 64-lane wavefronts and are out of scope.
@@ -47,6 +47,10 @@ hip/tests/build.sh
 physx/bin/linux.x86_64/checked/cpu_gpu_compare     # 11 CPU-vs-GPU scenes (add --tgs for TGS)
 physx/bin/linux.x86_64/checked/gpu_invariants      # 6 GPU-only invariant suites
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
+
+# ovphysx 0.8.0 on HIP (after fetching ovphysx Packman deps, ovstage, and physx-usd-schemas)
+hip/scripts/build_ovphysx_hip.sh
+hip/scripts/test_ovphysx_hip.sh
 ```
 
 To target specific or multiple RDNA architectures, configure with

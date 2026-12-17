@@ -334,9 +334,10 @@ def synchronize_tensor_producer(obj) -> object | None:
             return None
         device_type, device_id = obj.__dlpack_device__()
         # Modified for the HIP port: synchronize kDLROCM DLPack producers via HIP without Warp.
+        # Per the DLPack spec (and PyTorch-ROCm), stream=0 is the ROCm default stream (stream=1 is rejected).
         if device_type == DLDeviceType.kDLROCM:
             try:
-                capsule = obj.__dlpack__(stream=1)
+                capsule = obj.__dlpack__(stream=0)
             except TypeError:
                 capsule = obj.__dlpack__()
             hip = _get_hip_runtime()

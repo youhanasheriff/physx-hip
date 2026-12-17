@@ -26,8 +26,8 @@ Last updated: 2026-12-17.
 | All snippets against the HIP build (`run_snippets.sh`) | 69 pass, 0 fail, 4 skipped **[ran]** |
 | GPU snippets (14 listed; 13 GPU-active) | all pass as smoke tests with two runtime workarounds (section 8); upstream `SnippetSDF` defaults to CPU (`gUseGPU = false`) **[ran]** |
 | GPU-only invariants (`gpu_invariants`: SDF, PBD, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 suites pass on gfx1036; discrete RDNA card untested **[ran]** |
-| ovphysx (M3: Stages 1-4) | `libovphysx.so` + `libPhysXGpu_64.so` + `c_unittests` build & run on HIP with native `kDLROCM` DLPack; 169/169 GPU C++ unit test runs across 7 passes (asserting `kDLROCM`, DirectGPU, deformables, articulations, SDF viz, async queue, HIP graph capture/replay) + 653/655 CPU tests + Python `kDLROCM`/`kDLROCMHost` zero-copy DLPack & Warp-less `read_sync`/`write_sync` pass; 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` **[ran]** |
-| Kit extension (M4) | not started |
+| ovphysx (M3: Stages 1-4) | `libovphysx.so` + `libPhysXGpu_64.so` + C++ unit tests build & run on HIP (incl. multi-arch `gfx1030;gfx1036`) with native `kDLROCM` DLPack; 169/169 GPU C++ tests + 653/655 CPU + 9/9 sidecar + 41/41 executor + Python `kDLROCM`/`kDLROCMHost` + zero-copy PyTorch `2.13.0+rocm7.1` `torch.from_dlpack` closed-loop step pass; 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` **[ran]** |
+| Kit extension (M4) | research probe done: Kit's closed GPU plugins reject non-NVIDIA GPUs; Kit-less `ovphysx` is the viable AMD path **[research]** |
 
 **Verdict so far: feasible.** Nothing found makes the port impossible. PhysX's GPU rigid-body
 pipeline runs on an AMD GPU today and agrees with the CPU pipeline, and every GPU snippet
@@ -273,8 +273,8 @@ Sizes are relative: one unit is the work milestone 0 took.
 | M0 | Baseline, inventory, kernels compile and load | 1 | **done** |
 | M1 | SDK builds against HIP and runs rigid bodies and articulations on GPU | 2-3 | **done.** 11/11 CPU-vs-GPU scenes (8 rigid-body + 3 reduced-coordinate articulations, 3 checkpoints each, PGS & TGS) pass; 3-arch (`gfx1036;gfx1100;gfx1200`) `libPhysXGpu_64.so` verified across all 61 bundles |
 | M2 | Full SDK GPU feature set | 4-6 | **in progress (~50% done).** `gpu_invariants` passes 6/6 suites on gfx1036 (GPU SDF, PBD particles, FEM volume, FEM cloth, Direct GPU API, ConvexCore function pointers). Remaining: validate on an officially supported discrete RDNA card and re-measure workaround cost there |
-| M3 | ovphysx on HIP | 4-6 | **done on `gfx1036` (Stages 1-4).** Stage 1 (HIP build + `HipShim` `IOptionalCuda` + `CudaKernels.cu` w/ rocThrust + `OvStageOutputCuda.cu`), Stage 2 (USD rigid-body/articulation/deformable/SDF GPU stepping + CPU/NumPy readback), Stage 3 (native `kDLROCM` & `kDLROCMHost` DLPack across C++ & Python with Warp-less `DLPackTensorView`), and Stage 4 (async worker queue + HIP stream capture & graph replay) all verified on `gfx1036`. Remaining: validate on a discrete RDNA card and with PyTorch-ROCm |
-| M4 | omni.physx Kit extension | 3-5, plus risk | optional research probe only; verify renderer-free Kit startup on AMD-only hardware before any backport |
+| M3 | ovphysx on HIP | 4-6 | **done on `gfx1036` (Stages 1-4 + PyTorch-ROCm).** Stage 1 (HIP build + `HipShim` `IOptionalCuda` + `CudaKernels.cu` w/ rocThrust + `OvStageOutputCuda.cu`), Stage 2 (USD rigid-body/articulation/deformable/SDF GPU stepping + CPU/NumPy readback), Stage 3 (native `kDLROCM` & `kDLROCMHost` DLPack across C++ & Python + zero-copy PyTorch `2.13.0+rocm7.1` `torch.from_dlpack`), and Stage 4 (async worker queue + HIP stream capture & graph replay) all verified on `gfx1036`. Remaining: validate on a discrete RDNA card |
+| M4 | omni.physx Kit extension | 3-5, plus risk | **deferred / likely blocked on AMD-only hosts [research]:** closed Kit plugins (`carb.graphics-vulkan`, `gpu.foundation`) filter out non-NVIDIA GPUs; NVIDIA's own Kit-less path for RL/robotics is `ovphysx` (M3) |
 
 Main risk per milestone:
 
@@ -288,11 +288,9 @@ Main risk per milestone:
   - Added `hip/ovphysx/HipShim.cpp` (`IOptionalCuda` on HIP), `hip/compat/include/PxHipRuntimeCompat.h` (`cuda*` runtime compatibility), and `hip/compat/include/PxHipOvPhysx.h` (host+device HIP wrapper unifying `ihipStream_t`/`ihipEvent_t` with `CUstream_st`/`CUevent_st`).
   - Three ROCm 7.1 driver-vs-runtime behavioral gaps were found and fixed in `PxHipHost.h`, `PxHipRuntimeCompat.h`, and `HipShim.cpp`: (1) `hipCtxSynchronize()` returns `hipErrorNotSupported`, mapped to `hipDeviceSynchronize()`; (2) HIP shares one thread-local `hipGetLastError()` across driver-style and runtime calls, so driver wrappers preserve a clean runtime error slot; (3) `hipCtxGetCurrent()` returns the device 0 primary context when the thread context stack is empty, handled via a TLS pop+push probe (`hipCtxGetCurrentStrict`) and `cudaSetDevice()` binding the primary context.
   - **Native `kDLROCM` / `kDLROCMHost` DLPack (Stage 3) [ran]:** under `PX_GPU_BACKEND_HIP`, `ovphysx` emits `DLDeviceType::kDLROCM` on all GPU-resident outputs (`ovphysx_get_tensor_binding_native_device`, `OvxPhysicsRead`, `OvxPhysicsWrite`), accepts `kDLROCM` and `kDLROCMHost` inputs (alongside `kDLCUDA`/`kDLCUDAHost` for compatibility), and rejects `kDLROCM` in process-wide CPU-only mode. In Python, `_dlpack_utils.py` and `api.py` synchronize `kDLROCM` producers over HIP and expose `kDLROCM` / Warp-less CPU session columns through `DLPackTensorView` (standard `__dlpack__`/`__dlpack_device__` capsule export with session-borrow refcounting, `.numpy()`, and `.assign()`).
-  - **C++ unit tests (`c_unittests`) on `gfx1036` [ran]:** `cuda-selection-attach` 2/2, `default-gpu` 5/5, `session-gpu-dynamics` 3/3, `omnipvd-capture-gpu` 16/16, `gpu-attach-context` 1/1, `gpu` (14 suites: DirectGPU, SessionPhysics, TensorBinding, ContactBinding, Deformables, SDF debug render & queries, WorkerLifecycle, ReadCapture HIP graph replay, all asserting `kDLROCM`) 109/109, `gpu-always-queue` (3 suites) 33/33, `cpu` (76 suites, asserting `kDLROCM` rejection in CPU-only mode) 653/655 (2 skipped). The 4 `OvStageOutputGpuTest` cases compile and run `composeMatrices` on HIP, then fail inside prebuilt NVIDIA-CUDA `libovstage.so` (`libfabric.cuda.plugin`) when authoring GPU-backed stage columns.
-  - **Python ROCm DLPack integration check (`hip/tests/test_ovphysx_rocm_dlpack.py`) [ran]:** verifies `native_device == ROCM` (`kDLROCM`), zero-copy `kDLROCM` (`hipMalloc`) and pinned `kDLROCMHost` (`hipHostMalloc`) tensor-binding read/write roundtrips, DirectGPU `read_sync` `kDLROCM` DLPack capsule export & `.numpy()`, DirectGPU `write_sync` device-to-device `.assign()` & `commit_sync()`, and CPU-mode Warp-less `read_sync`/`write_sync` with clean teardown. Note: on Ubuntu 26.04 with GCC 15, prebuilt `ovstage/bin/libstdc++.so.6` shadows system `libstdc++` and requires `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6`.
-- **M4**: Kit is closed and ships NVIDIA-only plugins. The extension must work with an
-  unmodified Kit on a machine where Kit's renderer cannot start. Whether Kit runs at all
-  without an NVIDIA GPU is unknown and may make this milestone unreachable. **[assumed]**
+  - **C++ unit tests (`c_unittests`, `sidecar_token_scope_unittests`, `instance_executor_unittests`) on `gfx1036` [ran]:** `cuda-selection-attach` 2/2, `default-gpu` 5/5, `session-gpu-dynamics` 3/3, `omnipvd-capture-gpu` 16/16, `gpu-attach-context` 1/1, `gpu` (14 suites: DirectGPU, SessionPhysics, TensorBinding, ContactBinding, Deformables, SDF debug render & queries, WorkerLifecycle, ReadCapture HIP graph replay, all asserting `kDLROCM`) 109/109, `gpu-always-queue` (3 suites) 33/33, `cpu` (76 suites, asserting `kDLROCM` rejection in CPU-only mode) 653/655 (2 skipped), `sidecar-token-scope` 9/9, `instance-executor` 41/41. The 4 `OvStageOutputGpuTest` cases compile and run `composeMatrices` on HIP, then fail inside prebuilt NVIDIA-CUDA `libovstage.so` (`libfabric.cuda.plugin`) when authoring GPU-backed stage columns.
+  - **Python ROCm DLPack & PyTorch `2.13.0+rocm7.1` verification (`hip/tests/test_ovphysx_rocm_dlpack.py`, `hip/tests/test_ovphysx_pytorch_rocm.py`) [ran]:** verifies `native_device == ROCM` (`kDLROCM`), zero-copy `kDLROCM` (`hipMalloc`) and pinned `kDLROCMHost` (`hipHostMalloc`) tensor-binding read/write roundtrips, DirectGPU `read_sync` -> `torch.from_dlpack()` at the exact same GPU pointer (`t.data_ptr() == view.ptr`), PyTorch GPU tensor math -> `write_sync` `.assign()` & `tensor_binding` read/write (`max diff = 0.00e+00`), closed-loop gravity stepping (`mean z: 17.363 -> 15.317`), and CPU-mode Warp-less `read_sync`/`write_sync` with clean teardown. Note: (a) per the DLPack spec, PyTorch-ROCm requires `stream=0` (not `1`) for ROCm default-stream sync; (b) PyTorch-ROCm wheels omit `gfx1036`, so running PyTorch kernels on `gfx1036` requires building `ovphysx` with `--arch "gfx1030;gfx1036"` and setting `HSA_OVERRIDE_GFX_VERSION=10.3.0 AMD_OPT_FLUSH=0 GPU_MAX_HW_QUEUES=2` before importing `torch`; (c) on Ubuntu 26.04 with GCC 15, prebuilt `ovstage/bin/libstdc++.so.6` shadows system `libstdc++` and requires `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6`.
+- **M4 [research, 2026-12-17]:** Kit is closed and its foundational plugins (`carb.graphics-vulkan`, `gpu.foundation`) reject non-NVIDIA GPUs (`Skipping unsupported non NVIDIA GPU`). Because `ovphysx` (M3) already provides Kit-less USD physics with zero-copy PyTorch-ROCm interop, M4 is deferred unless a renderer-free Kit runtime opens up.
 
 ## 8. Defects
 
@@ -561,22 +559,20 @@ physx/bin/linux.x86_64/checked/gpu_invariants           # 6 GPU-only invariant s
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
 hip/scripts/run_snippets.sh --gpu-only physx/bin/linux.x86_64/checked
 
-# ovphysx HIP build and GPU C++ tests (from repo root; requires packman deps + ovstage + physx-usd-schemas)
-cmake -G Ninja -S ovphysx -B ovphysx/_build/hip-release \
-    -DCMAKE_BUILD_TYPE=Release -DOVPHYSX_DEV_PHYSX=ON \
-    -DPX_GPU_BACKEND=HIP -DOVPHYSX_USE_RELEASE_RUNTIME_DEPS=ON -DOVPHYSX_WARNINGS_AS_ERRORS=OFF
-cmake --build ovphysx/_build/hip-release --target ovphysx ovphysx_internal c_unittests -j"$(nproc)"
-(cd ovphysx && cmake -DBUILD_DIR=_build/hip-release -DSKIP_GLIBC_CHECK=ON -P scripts/install.cmake)
-(cd ovphysx && LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6 \
-    PHYSX_USD_SCHEMAS_ROOT="$PWD/_build/physx-usd-schemas" OVPHYSX_TEST_REQUIRE_CUDA=1 \
-    ./_build/hip-release/linux-x86_64/release/c_unittests --gtest_filter="SessionPhysicsGpuTest.*")
+# ovphysx HIP build and verification suite (from repo root; requires packman deps + ovstage + physx-usd-schemas)
+hip/scripts/build_ovphysx_hip.sh                        # configure, build, and install into ovphysx/_install
+hip/scripts/test_ovphysx_hip.sh                         # 7 GPU passes + CPU + sidecar + executor + Python kDLROCM test
+
+# optional: zero-copy PyTorch-ROCm <-> ovphysx test (using a Python env with PyTorch ROCm installed)
+# on gfx1036, build with: hip/scripts/build_ovphysx_hip.sh --arch "gfx1030;gfx1036"
 LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6 \
     LD_LIBRARY_PATH="$PWD/ovphysx/ovruntime/_build/target-deps/ovstage/bin" \
     OVPHYSX_LIB="$PWD/ovphysx/_install/lib/libovphysx.so" \
     OVSTAGE_LIBRARY_PATH_HINT="$PWD/ovphysx/ovruntime/_build/target-deps/ovstage/bin" \
     PHYSX_USD_SCHEMAS_ROOT="$PWD/ovphysx/_build/physx-usd-schemas" \
     PYTHONPATH="$PWD/ovphysx/python:$PWD/ovphysx/ovruntime/_build/target-deps/ovstage/python:$PWD/ovphysx/tests" \
-    python3 hip/tests/test_ovphysx_rocm_dlpack.py
+    HSA_OVERRIDE_GFX_VERSION=10.3.0 AMD_OPT_FLUSH=0 GPU_MAX_HW_QUEUES=2 \
+    ovphysx/_build/rocm-venv/bin/python3 hip/tests/test_ovphysx_pytorch_rocm.py
 
 # debugging aids
 PHYSX_GPU_LAUNCH_SYNCHRONOUS=1 <program>   # PhysX waits on every kernel launch
