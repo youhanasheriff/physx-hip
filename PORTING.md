@@ -10,7 +10,7 @@ assumed. Claims are tagged **[ran]** (executed on the test machine and observed)
 
 The port is unofficial and is not affiliated with NVIDIA or AMD.
 
-Last updated: 2026-11-20.
+Last updated: 2026-12-17.
 
 ## 1. Status
 
@@ -24,7 +24,7 @@ Last updated: 2026-11-20.
 | `libPhysXGpu_64.so` builds with the HIP backend through CMake | done **[ran]** |
 | Rigid bodies on the GPU pipeline match the CPU pipeline | 8 of 8 scenes pass, PGS and TGS **[ran]** |
 | All snippets against the HIP build | 69 pass, 0 fail, 4 skipped **[ran]** |
-| GPU snippets (14) | all pass, with two runtime workarounds in place (section 8) **[ran]** |
+| GPU snippets (14 listed; 13 GPU-active) | all pass as smoke tests with two runtime workarounds (section 8); upstream `SnippetSDF` defaults to CPU (`gUseGPU = false`) **[ran]** |
 | Numerical validation of GPU-only features (particles, deformables, SDF) | not started |
 | ovphysx, Kit extension | not started |
 
@@ -177,7 +177,7 @@ creates are non-blocking.
 | `__launch_bounds__`, `__forceinline__`, `__constant__`, `#pragma unroll` | ~275 | accepted **[ran]** |
 | cache-hinted loads `__ldg/__ldcg/__ldcs` | via wrappers | plain loads **[ran]** |
 | inline PTX assembly | 9 sites, 4 files | rewritten under `__HIPCC__`, section 10 **[ran]** |
-| `tex3D<float>`, texture objects | 2 files (SDF) | SDF snippet runs clean; values not checked **[ran]** |
+| `tex3D<float>`, texture objects | 2 files (SDF) | compile; `SnippetSDF` defaults to `gUseGPU = false` upstream, so GPU SDF textures are not yet exercised **[ran]** |
 | `float4`, `uint4`, ... | ~5,700 | CUDA-layout structs supplied **[ran]** |
 | device function pointers | convexCore, particles | compile; these broke 12 kernels in the ZLUDA attempt **[research]**; not isolated here |
 | `printf`, `assert` in kernels | 583, 273 | compiled out in checked/release; debug **[assumed]** |
@@ -259,8 +259,9 @@ Goal: NVIDIA's sources stay close to untouched, so the port can follow upstream 
    `PX_HIP_ARCHITECTURES` picks GPU targets; default is whatever `rocminfo` finds. **[ran]**
 7. **HIPIFY is not used.** It rewrites sources, the opposite of the goal.
 
-The port so far: 17 upstream files modified and 1 added (section 10), everything else new
-under `hip/`.
+The port so far: 19 upstream files modified (16 in `physx/` plus `README.md`,
+`CONTRIBUTING.md` and `SECURITY.md`) and 1 added (section 10), everything else new under
+`hip/`.
 
 ## 7. Milestones
 
@@ -326,23 +327,26 @@ ordering race. It is not one. **[ran]** unless marked:
   making pinned host memory coherent (`HIP_HOST_COHERENT=1`). Waiting on every kernel
   (`PHYSX_GPU_LAUNCH_SYNCHRONOUS=1`, `AMD_SERIALIZE_KERNEL=3`) fixed it because each wait
   flushes.
-- Likely mechanism: the integrated GPU powers its graphics core down when idle (GFXOFF)
-  and the caches do not survive that. **[assumed]** GFXOFF is enabled on the test machine
-  (`amdgpu.ppfeaturemask` is `0xfff7bfff`, bit 15 set **[ran]**), and the amdgpu driver
-  switches it off while compute queues are active only on GFX11 with older firmware and on
-  GFX9 integrated GPUs ("to fix some compute applications issue on GFX9"); GFX10.3, which
-  gfx1036 is, is not covered **[read: `amdgpu_amdkfd_set_compute_idle` in mainline Linux,
-  2026-11-20]**. One observation fits: with a compute process attached but idle, the
-  driver's dump of the hardware queue registers (`kfd/hqds` in debugfs) reads all ones,
-  as a powered-down block does; while the process is working they read normally **[ran]**.
-  The direct test,
-  switching GFXOFF off through `/sys/kernel/debug/dri/0/amdgpu_gfxoff` and re-running the
-  check, was tried and refused: with Secure Boot the kernel is in lockdown and rejects the
-  write even from root. Still open: boot once with `amdgpu.ppfeaturemask=0xfff73fff` and
-  re-run the check with `AMD_OPT_FLUSH=1`.
-- Whether discrete Radeon cards lose data the same way is **unknown**. The runtime source
-  already forces a system-scope acquire on gfx12 hardware, with the comment "needed for
-  GFX12", so the device-scope default has needed correcting before. **[read]**
+- Mechanism: the GPU's power management when it is idle, not the application. With the
+  GPU's power level forced to `profile_standard` or `profile_peak`
+  (`/sys/class/drm/card0/device/power_dpm_force_performance_level`, as root) nothing is
+  lost at 0.3, 1 and 10 ms of idle; with `auto` (the default) and `high` every round is
+  lost. **[ran, 2026-11-23]** One more observation fits: with a compute process attached
+  but idle, the driver's dump of the hardware queue registers (`kfd/hqds` in debugfs)
+  reads all ones, as a powered-down block does; while the process is working they read
+  normally. **[ran]**
+- The defect is known upstream, on the same GPU model: ROCm/rocm-systems issue 13469 (with
+  PR 17936 opened 2026-12-09 proposing a `gfx1036`-specific release workaround) and,
+  on the kernel side, drm/amd issue 5923 at gitlab.freedesktop.org. The reproducer from
+  the ROCm issue fails here the same way (lost from 200 to 300 µs of idle). **[ran]**
+  Those threads say that switching GFXOFF off alone does not help, that switching GFX
+  power gating off (`amdgpu.pg_mask=0xfffffffe`) removes the loss, that an RX 9070 XT
+  does not lose data, and that a kernel fix is being tested. **[reported by others, not
+  run here]** The earlier guess here, GFXOFF, was therefore too narrow; the direct test
+  through debugfs was refused anyway (Secure Boot puts the kernel in lockdown).
+- Whether discrete Radeon cards lose data the same way has not been tested here. The
+  runtime source already forces a system-scope acquire on gfx12 hardware, with the comment
+  "needed for GFX12", so the device-scope default has needed correcting before. **[read]**
 
 **Workaround in the port:** `PxHipHost.h` sets `AMD_OPT_FLUSH=0` in the process environment
 before the first HIP call, unless the variable is already set. The runtime then flushes
@@ -364,8 +368,10 @@ Limits of the workaround:
   38.1 s, `SnippetPBFMultiMat` 8.5 s instead of 6.1 s, `SnippetIsosurface` 48.2 s instead
   of 34.9 s. If discrete cards turn out not to lose data, the setting should become
   specific to the GPUs that do.
-- This is a defect in ROCm or the kernel driver, not in PhysX: a correct HIP program loses
-  data. It has not been reported to AMD yet; the check program is a ready reproduction.
+- This is a defect in the kernel driver or the GPU's firmware, not in PhysX: a correct HIP
+  program loses data. Until a fixed kernel ships, the setting has to stay. On a machine
+  where root can change the power level, `profile_standard` is an alternative that keeps
+  the runtime's default flushing; only the idle check was run that way, not PhysX.
 
 ### A stream never runs once the process holds every compute queue (found, worked around)
 
@@ -395,26 +401,47 @@ stopped after 25 minutes, with `AMD_OPT_FLUSH` at 0 and at 1. One thread sat in
   |---|---|---|
   | 1, 2 | 6 or fewer | passes, 40.3 s and 40.5 s |
   | 3 | 7 | passes, 40.8 s |
-  | 4 (default) | 8 | stalls in the first step, every run |
+  | 4 (default) | 8 | stalls in the first step, or passes in 41 s (see "phases" below) |
 
 - It is the process's own count that matters. `SnippetPBF` with 7 queues passed in 41 s
   beside a second process holding 4, 11 on the device in total, with the driver reporting
   over-subscription.
+- The stalled process's own queue structures agree (read from its memory, 2026-11-23):
+  the queue without a slot has 3 packets written and 0 read, and the driver's record of
+  it was never marked active, so the GPU has never run it. Two captures 15 s apart are
+  identical, and a second run stalled at exactly the same read and write positions. No
+  queue was evicted (`evicted_ms` is 0) and the kernel log is silent.
+- A related report exists: ROCm/rocm-systems issue 15850, a queue left unmapped and never
+  mapped again on an RDNA4 card, also avoided by lowering `GPU_MAX_HW_QUEUES`. There the
+  process holds more queues than the GPU has slots and the trigger is an evict and
+  restore; here the counts are equal and nothing was evicted. **[read]**
 - **Not reproduced outside PhysX.** Standalone programs holding 8, 9, 10 and 13 queues
   finished, including one where every stream waits on an event of one other stream. So
   "8 queues" is necessary here but is not the whole trigger, and why the GPU leaves a slot
   empty is unknown.
-- **Not explained:** on 2026-11-19 `SnippetPBF` passed in 279 s in this configuration, and
-  on 2026-11-20 it stalled in every run. In between, the machine was rebooted and the GPU
-  kernels were rebuilt after comment-only changes; the Linux kernel and ROCm packages are
-  the same.
+- **The stall comes in phases, and what switches them is not known.** On 2026-11-20 every
+  run with 8 queues stalled. On 2026-11-23, 15 runs stalled and 19 passed, in five
+  consecutive blocks (2 stalled, 12 passed, 3 stalled, 7 passed, 10 stalled), each block
+  lasting minutes. Ruled out as the switch: CPU load (both outcomes on an idle machine;
+  stalls with one core kept busy) and the GPU's power level (2 of 2 stalled at
+  `profile_standard`, so this is not the first defect again). The one pass on 2026-11-19
+  was probably a passing phase; its 279 s is still unexplained.
+- Within a stalling phase the queue count decides it: ten runs alternating between the
+  runtime's default and the port's cap, back to back, gave 5 stalls with the default and
+  5 passes in 41 s with the cap (2) or with 3.
+- A clean clone of the branch builds with the commands in section 12 and its `SnippetPBF`
+  runs; that build happened to fall in a passing phase.
 
-**Workaround in the port:** `PxHipHost.h` reads `num_cp_queues` for every GPU from sysfs
-before the first HIP call and sets `GPU_MAX_HW_QUEUES` so that three pools plus the
-runtime's own queue stay below the smallest count: 2 on the test GPU. A GPU with 14 or
-more compute queues keeps the runtime's default, and a value the user has set is left
-alone. With it `SnippetPBF` holds 6 compute queues and passes in 40.5 s;
-`SnippetIsosurface` passes in 48.4 s.
+**Workaround in the port:** `PxHipHost.h` runs a thread-safe one-time `configureRuntime()`
+at library load (via constructor) and before `cuInit` / `cuDriverGetVersion`. It reads
+`num_cp_queues` from sysfs for visible GPU nodes (respecting numeric `HIP_VISIBLE_DEVICES`
+and `ROCR_VISIBLE_DEVICES` filters) and sets `GPU_MAX_HW_QUEUES` so that three pools plus
+the runtime's own queue stay below the smallest visible count: 2 on the test GPU. A GPU
+with 14 or more compute queues keeps the runtime's default, and a value the user has set is
+left alone. On a device reporting 4 or fewer queues, the cap clamps to 1 and strict headroom
+is unavailable (`3 * 1 + 1 = 4`). Set `PX_HIP_LOG_CONFIG=1` to print effective settings.
+With it `SnippetPBF` holds 6 compute queues and passes in 40.5 s; `SnippetIsosurface` passes
+in 48.4 s.
 
 Limits of the workaround:
 
@@ -429,7 +456,12 @@ Limits of the workaround:
   RDNA target tried with "SOP2/SOPC instruction requires too many immediate constants".
   Built at `-O1` for that file only. To do: reduce and report; try AMD's LLVM (`clang-rocm`).
 - The snippet renderer's CUDA/OpenGL buffer sharing is disabled under HIP.
-- Only gfx1036 code objects are built by default; multi-target builds are untested.
+- Only local GPUs reported by `rocminfo` are built by default. Passing multiple targets via
+  `PX_HIP_ARCHITECTURES` now emits one `--offload-arch=` flag per target (LLVM 21 silently
+  dropped comma-separated targets after the first); verified `gfx1036;gfx1100` offload
+  bundles with `clang-offload-bundler -list` and `hipModuleLoadData`. **[ran, 2026-12-17]**
+  Incremental `.cuh` header dependencies are emitted via `-Xclang -dependency-file` (LLVM 21
+  ignored `-MD -MF` in HIP device-only mode). **[ran, 2026-12-17]**
 - Windows is untouched.
 
 ## 9. Decisions
@@ -452,6 +484,8 @@ toolkit on the test machine). **[assumed intact]**
 | File | Change |
 |---|---|
 | `README.md` | notice and status of the port added above NVIDIA's text, which is unchanged |
+| `CONTRIBUTING.md` | fork contribution guidance added above NVIDIA's text, which is unchanged |
+| `SECURITY.md` | fork security reporting guidance added above NVIDIA's text, which is unchanged |
 | `physx/compiler/public/CMakeLists.txt` | `PX_GPU_BACKEND`; HIP backend instead of the CUDA language |
 | `physx/source/compiler/cmakegpu/CMakeLists.txt` | no `CUDA` project language under HIP |
 | `physx/source/compiler/cmakegpu/linux/CMakeLists.txt` | kernels of each GPU library built through the HIP backend |
@@ -486,20 +520,23 @@ The search was one pass on 2026-11-19; Reddit and Hacker News were not searched 
 ## 12. Reproducing
 
 ```sh
-# stock CPU build and tests
+# stock CPU build and tests (from repo root)
 cd physx && ./generate_projects.sh linux-clang-cpu-only
 cd compiler/linux-clang-cpu-only-checked
 cmake -DPX_WARNINGS_AS_ERRORS=OFF -DPX_SNIPPETS_HEADLESS=ON . && make -j"$(nproc)"
-../../../hip/scripts/run_snippets.sh ../../bin/linux.x86_64/checked
+cd ../../..
+hip/scripts/run_snippets.sh --cpu-only physx/bin/linux.x86_64/checked
 
-# HIP build (overwrites the same bin directory)
+# HIP build (from repo root; overwrites the same bin directory)
 cd physx && ./generate_projects.sh linux-clang-hip
 make -C compiler/linux-clang-hip-checked -j"$(nproc)"
+cd ..
 
-# tests against the HIP build
+# tests against the HIP build (from repo root)
 hip/probe/run.sh                                        # runtime primitives
 hip/tests/build.sh && physx/bin/linux.x86_64/checked/cpu_gpu_compare [--tgs]
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
+hip/scripts/run_snippets.sh --gpu-only physx/bin/linux.x86_64/checked
 
 # debugging aids
 PHYSX_GPU_LAUNCH_SYNCHRONOUS=1 <program>   # PhysX waits on every kernel launch
@@ -507,6 +544,7 @@ AMD_SERIALIZE_KERNEL=3 <program>            # HIP waits on every kernel
 AMD_LOG_LEVEL=3 <program>                   # HIP API trace (4 adds every queue packet)
 AMD_OPT_FLUSH=1 <program>                   # the runtime's default flushing, which the GPU library turns off (section 8)
 GPU_MAX_HW_QUEUES=4 <program>               # the runtime's default queue pools, which the GPU library caps on small GPUs (section 8)
+PX_HIP_LOG_CONFIG=1 <program>               # print effective HIP runtime workaround settings at load time
 ```
 
 The extra checks in `hip/probe` (`check_*.cpp`) are separate programs; each has its build

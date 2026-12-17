@@ -1,3 +1,22 @@
+# Contributing to the HIP port (`physx-hip`)
+
+This repository (`https://github.com/youhanasheriff/physx-hip`) is an unofficial HIP/ROCm
+port of NVIDIA PhysX. Report bugs, build failures, and discrete Radeon test results in this
+repository's issue tracker (`https://github.com/youhanasheriff/physx-hip/issues`), not to
+NVIDIA.
+
+- **Discrete GPU reports:** Include your GPU model (`rocminfo`), OS, kernel and ROCm
+  versions, and the output of `hip/probe/run.sh`, `cpu_gpu_compare`, and
+  `hip/scripts/run_snippets.sh`.
+- **Pull requests:** Open PRs against `hip-port` in this repository. Keep edits to upstream
+  PhysX files minimal, guarded behind `PX_GPU_BACKEND_HIP` or `__HIPCC__`, and marked with
+  `Modified for the HIP port`. New files under `hip/` use Apache-2.0 (`hip/LICENSE`).
+- **Sign-off:** Sign off commits with `git commit -s` under the DCO below.
+
+NVIDIA's original `CONTRIBUTING.md` follows unchanged for reference.
+
+---
+
 # Contributing to PhysX
 
 ## Did you find a bug?

@@ -17,8 +17,7 @@ ROCm 7.1.
 |---|---|
 | PhysX SDK 5.13.0 builds with a HIP backend; all 61 kernel sources (491 kernels) compile and load | works |
 | Rigid bodies on the GPU pipeline, compared against the CPU pipeline | 8 of 8 scenes agree, PGS and TGS |
-| GPU snippets (particles, deformables, SDF, direct GPU API) | 12 of 14 run clean; results not yet validated numerically |
-| `SnippetDeformableVolumeKinematic`, `SnippetDirectGPUAPIArticulation` | crash: an open ordering race |
+| GPU snippets (rigid bodies, particles, deformables, direct GPU API) | all pass as smoke tests with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8); GPU-only features not yet validated numerically (upstream `SnippetSDF` defaults to CPU) |
 | Discrete Radeon cards, performance, Windows | untested |
 | ovphysx and the omni.physx Kit extension | not started |
 
@@ -31,7 +30,9 @@ NVIDIA-specific behaviours PhysX depends on, open defects, and the milestone pla
 ## Building
 
 Needs a Linux machine with ROCm 7.1 or later (`hipcc`, `libamdhip64-dev`, `rocminfo`),
-clang, and a user in the `render` and `video` groups.
+clang with matching `llvm-config` and LLVM development headers (for the PTX shift
+semantics plugin), OpenGL/GLUT development packages (for snippet rendering targets),
+cmake, and a user in the `render` and `video` groups.
 
 ```sh
 cd physx
@@ -44,6 +45,8 @@ hip/tests/build.sh && physx/bin/linux.x86_64/checked/cpu_gpu_compare
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
 ```
 
+To target specific or multiple RDNA architectures, configure with
+`-DPX_HIP_ARCHITECTURES="gfx1036;gfx1100"` (otherwise `rocminfo` auto-detects local GPUs).
 The CUDA build is still selected by default (`PX_GPU_BACKEND=CUDA`) and is meant to be
 unchanged by the port.
 

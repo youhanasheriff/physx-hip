@@ -1,3 +1,17 @@
+## Security (HIP port)
+
+This repository (`https://github.com/youhanasheriff/physx-hip`) is an unofficial HIP/ROCm
+port and is not affiliated with or supported by NVIDIA or AMD.
+
+- For security issues in the HIP port code (`hip/` or port-specific build/runtime changes),
+  report them via this repository's GitHub issue tracker or private vulnerability reporting
+  if enabled, not to NVIDIA PSIRT.
+- For security issues in upstream NVIDIA PhysX itself, use NVIDIA's reporting process below.
+
+NVIDIA's original `SECURITY.md` follows unchanged.
+
+---
+
 ## Security
 
 NVIDIA is dedicated to the security and trust of our software products and services, including all source code repositories managed through our organization.
