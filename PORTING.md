@@ -19,14 +19,15 @@ Last updated: 2026-12-17.
 | Upstream cloned, base pinned, working branch `hip-port` | done **[ran]** |
 | Stock CPU build (clang 21) and snippets | 55 pass, 0 fail, 4 skipped **[ran]** |
 | ROCm 7.1 installed; HIP runs on the test machine's integrated GPU (gfx1036) | done **[ran]** |
-| HIP capability probe (PhysX-style kernels and driver calls) | 135 checks, 0 failed **[ran]** |
-| All 61 SDK kernel sources compile and link for AMD GPUs | done **[ran]** |
-| `libPhysXGpu_64.so` builds with the HIP backend through CMake | done **[ran]** |
-| Rigid bodies on the GPU pipeline match the CPU pipeline | 8 of 8 scenes pass, PGS and TGS **[ran]** |
-| All snippets against the HIP build | 69 pass, 0 fail, 4 skipped **[ran]** |
+| HIP capability probe (PhysX-style kernels, PTX shifts, divergent warps) | 25 semantic checks, 153 HIP API calls, 0 failed **[ran]** |
+| All 61 SDK kernel sources compile and link for AMD GPUs | done, single-arch and 3-arch (`gfx1036;gfx1100;gfx1200`) **[ran]** |
+| `libPhysXGpu_64.so` builds with the HIP backend through CMake | done (23 MB for 3-arch bundle) **[ran]** |
+| Rigid bodies and articulations on GPU vs CPU (`cpu_gpu_compare`) | 11 of 11 scenes pass (8 rigid-body + 3 articulations), PGS and TGS **[ran]** |
+| All snippets against the HIP build (`run_snippets.sh`) | 69 pass, 0 fail, 4 skipped **[ran]** |
 | GPU snippets (14 listed; 13 GPU-active) | all pass as smoke tests with two runtime workarounds (section 8); upstream `SnippetSDF` defaults to CPU (`gUseGPU = false`) **[ran]** |
-| Numerical validation of GPU-only features (particles, deformables, SDF) | not started |
-| ovphysx, Kit extension | not started |
+| GPU-only invariants (`gpu_invariants`: SDF, PBD, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 suites pass on gfx1036; discrete RDNA card untested **[ran]** |
+| ovphysx (M3) | feasibility spike done (section 7); implementation not started |
+| Kit extension (M4) | not started |
 
 **Verdict so far: feasible.** Nothing found makes the port impossible. PhysX's GPU rigid-body
 pipeline runs on an AMD GPU today and agrees with the CPU pipeline, and every GPU snippet
@@ -177,9 +178,9 @@ creates are non-blocking.
 | `__launch_bounds__`, `__forceinline__`, `__constant__`, `#pragma unroll` | ~275 | accepted **[ran]** |
 | cache-hinted loads `__ldg/__ldcg/__ldcs` | via wrappers | plain loads **[ran]** |
 | inline PTX assembly | 9 sites, 4 files | rewritten under `__HIPCC__`, section 10 **[ran]** |
-| `tex3D<float>`, texture objects | 2 files (SDF) | compile; `SnippetSDF` defaults to `gUseGPU = false` upstream, so GPU SDF textures are not yet exercised **[ran]** |
+| `tex3D<float>`, texture objects | 2 files (SDF) | `gpu_invariants` exercises GPU SDF 3D textures (sphere-vs-SDF and SDF-vs-SDF rest heights exact to 0.000 m); upstream `SnippetSDF` defaults to `gUseGPU = false` **[ran]** |
 | `float4`, `uint4`, ... | ~5,700 | CUDA-layout structs supplied **[ran]** |
-| device function pointers | convexCore, particles | compile; these broke 12 kernels in the ZLUDA attempt **[research]**; not isolated here |
+| device function pointers | convexCore, particles | `gpu_invariants` isolates `PxConvexCoreGeometry` (Box stack, Cylinder, Ellipsoid, Cone): 0.0000 m rest-height error **[ran]** |
 | `printf`, `assert` in kernels | 583, 273 | compiled out in checked/release; debug **[assumed]** |
 | Thrust | 1 file, ovphysx only | rocThrust installed; untried **[assumed]** |
 
@@ -270,10 +271,10 @@ Sizes are relative: one unit is the work milestone 0 took.
 | # | Milestone | Size | Done when |
 |---|---|---|---|
 | M0 | Baseline, inventory, kernels compile and load | 1 | **done** |
-| M1 | SDK builds against HIP and runs rigid bodies on GPU | 2-3 | **mostly done.** Remaining: articulation scenes in the comparison test; multi-architecture build |
-| M2 | Full SDK GPU feature set | 4-6 | all 14 GPU snippets pass repeatedly; invariant-based tests for particles, deformables and SDF; same results on a discrete RDNA card |
-| M3 | ovphysx on HIP | 4-6 | ovphysx builds against the HIP SDK; its C and Python tests pass in GPU mode on AMD, with tensor output on CPU or ROCm devices |
-| M4 | omni.physx Kit extension | 3-5, plus risk | port carried to the SDK version of a released Kit; extension built from `omni/ovexts` and loaded by Kit |
+| M1 | SDK builds against HIP and runs rigid bodies and articulations on GPU | 2-3 | **done.** 11/11 CPU-vs-GPU scenes (8 rigid-body + 3 reduced-coordinate articulations, 3 checkpoints each, PGS & TGS) pass; 3-arch (`gfx1036;gfx1100;gfx1200`) `libPhysXGpu_64.so` verified across all 61 bundles |
+| M2 | Full SDK GPU feature set | 4-6 | **in progress (~50% done).** `gpu_invariants` passes 6/6 suites on gfx1036 (GPU SDF, PBD particles, FEM volume, FEM cloth, Direct GPU API, ConvexCore function pointers). Remaining: validate on an officially supported discrete RDNA card and re-measure workaround cost there |
+| M3 | ovphysx on HIP | 4-6 | **feasibility spike done.** Split into 4 stages: (1) HIP build + `IOptionalCuda` shim, (2) USD rigid-body stepping with CPU readback, (3) native ROCm DLPack / PyTorch interop, (4) async execution & HIP graphs |
+| M4 | omni.physx Kit extension | 3-5, plus risk | optional research probe only; verify renderer-free Kit startup on AMD-only hardware before any backport |
 
 Main risk per milestone:
 
@@ -281,12 +282,12 @@ Main risk per milestone:
   left is test coverage, not a known defect.
 - **M2**: breadth, and no CPU reference for the GPU-only features. More silent
   NVIDIA-only behaviours are likely. Function-pointer kernels need isolating.
-- **M3**: ovphysx hands results out as Warp arrays on CUDA devices. Warp is NVIDIA-only
-  (AMD's ROCm port of Warp covers Instinct only **[research]**), so GPU-resident output
-  needs another path: DLPack with a ROCm device for PyTorch-ROCm, or CPU arrays. ovphysx
-  also uses CUDA graphs; HIP 7.1 declares the graph API **[ran: header]**, behaviour
-  **[assumed]**. Its driver calls already go through a `dlsym` function table
-  (`IOptionalCuda`), a clean seam. **[read]**
+- **M3 feasibility findings (2026-12-17) [read/ran]:**
+  - Packman deps (`carb_sdk+plugins`, `ovruntime_deps_release`, `usd.nopy.ov-full-monolithic`, Python 3.12) resolve from public CloudFront (`ovphysx/tools/packman/config.packman.xml`), and `ovstage` 0.4.0 fetches from public GitHub Releases (`ovphysx/scripts/fetch_ovstage_release.py`); no internal NVIDIA credentials are required. Prebuilt Packman deps are under NVIDIA Omniverse terms.
+  - `ovphysx` has 2 active GPU `.cu` files (`CudaKernels.cu` at 4,339 lines + `OvStageOutputCuda.cu`) plus ~272 lines of CUDA calls in tensor `.cpp` files, using only 26 distinct `cuda*` runtime symbols (all 1-to-1 with HIP) and 5 standard Thrust headers (`librocthrust-dev 7.1.0` already installed at `/usr/include/thrust`). Unlike SDK kernels, these use host+device `<<<...>>>` launches and need a host+device HIP compile path in `CudaUtils.cmake`.
+  - `IOptionalCuda` (`CudaShim.cpp`) is a clean seam (~30 driver API function pointers).
+  - Biggest M3 risk: GPU tensor ownership/sync across C++ and Python (`DLPackConvert.h` rejects `kDLROCM`, `ovphysxTensorBinding.cpp` and `OvxPhysicsWrite.cpp` hardcode `kDLCUDA`, and `api.py`/`_dlpack_utils.py` rely on NVIDIA Warp for buffer lifetimes and producer sync). Stage 2 delivers GPU simulation with CPU readback first; Stage 3 adds native `kDLROCM` DLPack interop without requiring a Warp port.
+  - CUDA graph capture (`CallerStream.h`, `OvxPhysicsWrite.cpp`) should be rejected explicitly until Stage 4 validates HIP graph capture semantics.
 - **M4**: Kit is closed and ships NVIDIA-only plugins. The extension must work with an
   unmodified Kit on a machine where Kit's renderer cannot start. Whether Kit runs at all
   without an NVIDIA GPU is unknown and may make this milestone unreachable. **[assumed]**
@@ -533,8 +534,11 @@ make -C compiler/linux-clang-hip-checked -j"$(nproc)"
 cd ..
 
 # tests against the HIP build (from repo root)
-hip/probe/run.sh                                        # runtime primitives
-hip/tests/build.sh && physx/bin/linux.x86_64/checked/cpu_gpu_compare [--tgs]
+hip/probe/run.sh                                        # runtime primitives, PTX shifts, divergent warps
+hip/tests/build.sh
+physx/bin/linux.x86_64/checked/cpu_gpu_compare          # 11 scenes (rigid bodies + articulations), PGS
+physx/bin/linux.x86_64/checked/cpu_gpu_compare --tgs    # 11 scenes, TGS
+physx/bin/linux.x86_64/checked/gpu_invariants           # 6 GPU-only invariant suites (SDF, PBD, FEM, Direct GPU API, ConvexCore)
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
 hip/scripts/run_snippets.sh --gpu-only physx/bin/linux.x86_64/checked
 

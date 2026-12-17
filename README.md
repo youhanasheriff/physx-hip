@@ -15,11 +15,12 @@ ROCm 7.1.
 
 | | |
 |---|---|
-| PhysX SDK 5.13.0 builds with a HIP backend; all 61 kernel sources (491 kernels) compile and load | works |
-| Rigid bodies on the GPU pipeline, compared against the CPU pipeline | 8 of 8 scenes agree, PGS and TGS |
-| GPU snippets (rigid bodies, particles, deformables, direct GPU API) | all pass as smoke tests with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8); GPU-only features not yet validated numerically (upstream `SnippetSDF` defaults to CPU) |
+| PhysX SDK 5.13.0 builds with a HIP backend; all 61 kernel sources (491 kernels) compile and load | works (verified single-arch and 3-arch `gfx1036;gfx1100;gfx1200`) |
+| Rigid bodies and articulations on the GPU pipeline, compared against the CPU pipeline | 11 of 11 scenes agree (8 rigid-body + 3 articulations), PGS and TGS |
+| GPU-only invariants (GPU SDF 3D textures, PBD fluids, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 invariant suites pass on `gfx1036` |
+| Snippet suite (69 runnable, 4 skipped) | 69 of 69 pass with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8) |
 | Discrete Radeon cards, performance, Windows | untested |
-| ovphysx and the omni.physx Kit extension | not started |
+| ovphysx (M3) and the omni.physx Kit extension (M4) | M3 feasibility spike done; implementation not started |
 
 Only GPUs with 32-lane wavefronts are supported: Radeon RX 5000 series and later, and Ryzen
 integrated graphics. AMD Instinct accelerators run 64-lane wavefronts and are out of scope.
@@ -40,8 +41,10 @@ cd physx
 make -C compiler/linux-clang-hip-checked -j"$(nproc)"
 cd ..
 
-hip/probe/run.sh                                   # checks the GPU and HIP runtime
-hip/tests/build.sh && physx/bin/linux.x86_64/checked/cpu_gpu_compare
+hip/probe/run.sh                                   # checks the GPU, PTX shift pass and HIP runtime
+hip/tests/build.sh
+physx/bin/linux.x86_64/checked/cpu_gpu_compare     # 11 CPU-vs-GPU scenes (add --tgs for TGS)
+physx/bin/linux.x86_64/checked/gpu_invariants      # 6 GPU-only invariant suites
 hip/scripts/run_snippets.sh physx/bin/linux.x86_64/checked
 ```
 
