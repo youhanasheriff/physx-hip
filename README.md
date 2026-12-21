@@ -19,7 +19,8 @@ ROCm 7.1.
 | Rigid bodies and articulations on the GPU pipeline, compared against the CPU pipeline | 11 of 11 scenes agree (8 rigid-body + 3 articulations), PGS and TGS |
 | GPU-only invariants (GPU SDF 3D textures, PBD fluids, FEM volume/cloth, Direct GPU API, ConvexCore) | 6 of 6 invariant suites pass on `gfx1036` |
 | Snippet suite (69 runnable, 4 skipped) | 69 of 69 pass with two `gfx1036` workarounds ([PORTING.md](PORTING.md) section 8) |
-| Discrete Radeon cards, performance, Windows | untested |
+| Rigid-body performance | [CPU and HIP release timings](hip/benchmarks/README.md) on the Ryzen 9 9950X and its integrated Radeon |
+| Discrete Radeon cards, Windows | untested |
 | ovphysx 0.8.0 (M3: Stages 1-4 + PyTorch-ROCm) | builds and runs on HIP with native `kDLROCM` / `kDLROCMHost` DLPack (169/169 GPU C++ tests + 653/655 CPU + 9/9 sidecar + 41/41 executor; Python zero-copy `kDLROCM` DLPack & PyTorch `2.13.0+rocm7.1` `torch.from_dlpack` closed-loop step); 4 `OvStageOutputGpuTest` cases blocked by prebuilt NVIDIA-CUDA `libovstage.so` |
 | omni.physx Kit extension (M4) | deferred (Kit's closed GPU plugins reject non-NVIDIA GPUs; Kit-less `ovphysx` is the AMD path) |
 
@@ -57,6 +58,20 @@ To target specific or multiple RDNA architectures, configure with
 `-DPX_HIP_ARCHITECTURES="gfx1036;gfx1100"` (otherwise `rocminfo` auto-detects local GPUs).
 The CUDA build is still selected by default (`PX_GPU_BACKEND=CUDA`) and is meant to be
 unchanged by the port.
+
+## Benchmarking
+
+After generating the HIP projects above, build the release libraries and run the
+validation and timing suite with Python 3.9 or newer.
+
+```sh
+make -C physx/compiler/linux-clang-hip-release -j"$(nproc)" PhysXExtensions PhysXGpu PhysXPvdSDK PVDRuntime
+hip/scripts/benchmark.py
+```
+
+The runner rebuilds the tests, runs both solvers and the GPU invariant suite, then
+writes per-trial and summary CSV files to a new timestamped directory under the
+release binaries. See the [method and baseline](hip/benchmarks/README.md).
 
 ## What is in the port
 

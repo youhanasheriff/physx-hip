@@ -20,7 +20,7 @@ case "$CONFIG" in
 esac
 LIBS="-lPhysXExtensions_static_64 -lPhysX_static_64 -lPhysXPvdSDK_static_64 -lPhysXCommon_static_64 -lPhysXFoundation_static_64"
 [ -f "$BIN/libPVDRuntime_static_64.a" ] && LIBS="$LIBS -lPVDRuntime_static_64"
-for test_name in cpu_gpu_compare gpu_invariants; do
+for test_name in cpu_gpu_compare gpu_invariants rigid_benchmark; do
 	${CXX:-clang++} -std=c++14 -O2 $DEFS -DPX_PHYSX_STATIC_LIB -DPX_SUPPORT_PVD=1 -DPX_GPU_BACKEND_HIP=1 \
 		-I"$PHYSX/include" "$HERE/${test_name}.cpp" -o "$BIN/$test_name" \
 		-L"$BIN" -Wl,--start-group $LIBS -Wl,--end-group -lpthread -ldl -Wl,-rpath,'$ORIGIN'

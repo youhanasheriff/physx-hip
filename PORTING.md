@@ -89,10 +89,10 @@ No discrete GPU.
 - The newest ROCm is 10.2.0 (2026-11-18), which officially supports Ubuntu 26.04.1 and can
   be installed without root from pip or tarballs. **[research]** Not tried; 7.1 is what was used.
 
-**Correctness work can be done on this machine.** What it cannot give: performance numbers that
-mean anything, coverage of a second GPU generation, behaviour on a
-card with real VRAM, and behaviour with more than 2 compute units, where races that hide
-here may show.
+**This machine supports correctness checks and local performance measurements.**
+The [release benchmark](hip/benchmarks/README.md) measures synchronous rigid-body
+steps on the integrated GPU. A discrete card is still needed to test dedicated VRAM,
+performance on a second GPU generation and races that may appear with more compute units.
 
 ### Test strategy
 
