@@ -46,6 +46,25 @@
 
 using namespace physx;
 
+#if PX_GPU_BACKEND_HIP
+// Modified for the HIP port: match the device kernels' exact per-body thread stride derived from
+// numSlabs instead of always launching 32 threads per body.
+static PX_FORCE_INLINE PxU32 computeHipSolverThreadsPerBody(PxU32 numSlabs)
+{
+	if (numSlabs == 0)
+		return 32u;
+	if (numSlabs == 1)
+		return 1u;
+	PxU32 p = numSlabs - 1u;
+	p |= p >> 1;
+	p |= p >> 2;
+	p |= p >> 4;
+	p |= p >> 8;
+	p |= p >> 16;
+	return PxMin(p + 1u, 32u);
+}
+#endif
+
 PxgTGSCudaSolverCore::PxgTGSCudaSolverCore(PxgCudaKernelWranglerManager* gpuKernelWrangler, PxCudaContextManager* cudaContextManager, 
 	PxgGpuContext* dynamicContext, PxgAllocatorDesc& allocDesc, const PxGpuDynamicsMemoryConfig& init) :
 	PxgSolverCore(gpuKernelWrangler, cudaContextManager, dynamicContext, allocDesc),
@@ -1199,7 +1218,11 @@ void PxgTGSCudaSolverCore::solvePartitions(PxgIslandContext* islandContexts, Cm:
 
 	// we need to kick off a kernel to average velocity for the same body but in different partitions
 	{
+#if PX_GPU_BACKEND_HIP
+		const PxU32 nbThreadsRequired = computeHipSolverThreadsPerBody(mSolverCoreDesc->numSlabs) * context.mBodyCount;
+#else
 		const PxU32 nbThreadsRequired = 32 * context.mBodyCount;
+#endif
 		const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) /
 									   PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
@@ -1251,6 +1274,10 @@ void PxgTGSCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* isla
 
 	// resetVelocities (ZeroBodies) is called in "doConstraintPrepGPU"
 
+#if PX_GPU_BACKEND_HIP
+	const PxU32 hipThreadsPerBody = computeHipSolverThreadsPerBody(mSolverCoreDesc->numSlabs);
+#endif
+
 	for (PxU32 a = 0; a < numIslands; ++a)
 	{
 		PxgIslandContext& context = islandContexts[a];
@@ -1258,7 +1285,12 @@ void PxgTGSCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* isla
 		PxReal accumulatedDt = 0.f;
 
 		{
+#if PX_GPU_BACKEND_HIP
+			const PxU32 totalSolverBodies = PxMax(context.mBodyCount + context.mBodyStartIndex, mSolverCoreDesc->numSolverBodies);
+			const PxU32 nbThreadsRequired = hipThreadsPerBody * totalSolverBodies;
+#else
 			const PxU32 nbThreadsRequired = 32 * (context.mBodyCount + context.mBodyStartIndex);
+#endif
 			const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
 			if (nbBlocksRequired > 0)
@@ -1310,7 +1342,12 @@ void PxgTGSCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* isla
 			if (externalForcesEveryTgsIterationEnabled)
 			{
 				// Apply substep gravity to rigids
+#if PX_GPU_BACKEND_HIP
+				const PxU32 totalSolverBodies = PxMax(context.mBodyCount + context.mBodyStartIndex, mSolverCoreDesc->numSolverBodies);
+				const PxU32 nbThreadsRequired = hipThreadsPerBody * totalSolverBodies;
+#else
 				const PxU32 nbThreadsRequired = 32 * (context.mBodyCount + context.mBodyStartIndex);
+#endif
 				const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
 				if (nbBlocksRequired > 0)
@@ -1440,7 +1477,11 @@ void PxgTGSCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* isla
 			}
 
 			{
+#if PX_GPU_BACKEND_HIP
+				const PxU32 nbThreadsRequired = hipThreadsPerBody * (context.mBodyCount + context.mBodyStartIndex);
+#else
 				const PxU32 nbThreadsRequired = 32 * (context.mBodyCount + context.mBodyStartIndex);
+#endif
 				const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
 				if (nbBlocksRequired > 0)
@@ -1642,7 +1683,11 @@ void PxgTGSCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* isla
 			}
 
 			{
+#if PX_GPU_BACKEND_HIP
+				const PxU32 nbThreadsRequired = hipThreadsPerBody * (context.mBodyCount + context.mBodyStartIndex);
+#else
 				const PxU32 nbThreadsRequired = 32 * ((context.mBodyCount + 9) / 10);
+#endif
 				const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
 				if (nbBlocksRequired > 0)

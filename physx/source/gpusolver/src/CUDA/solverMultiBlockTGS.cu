@@ -75,7 +75,13 @@ extern "C" __global__ void ZeroBodiesTGS(const PxgSolverCoreDesc* constraintPrep
 	}
 }
 
-extern "C" __global__ void writebackBlocksTGS(
+extern "C" __global__
+#if defined(__HIPCC__)
+// Modified for the HIP port: bound workgroup size to the actual 256-thread launch so LLVM does
+// not promote per-thread allocas into 47 KB of LDS for a default 1024-thread block.
+__launch_bounds__(PxgKernelBlockDim::WRITEBACK_BLOCKS)
+#endif
+void writebackBlocksTGS(
 	PxgSolverCoreDesc* constraintPrepDesc,
 	const PxgSolverSharedDesc<IterativeSolveDataTGS>* sharedDesc, const PxU32 islandIndex)
 {

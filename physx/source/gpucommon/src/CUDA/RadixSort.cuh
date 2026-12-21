@@ -22,6 +22,40 @@ namespace physx
 #define		RADIX_SIZE			16
 #define		RADIX_ACCUM_SIZE	8
 
+#if defined(__HIPCC__)
+// Modified for the HIP port: wave32 RDNA DPP (row_shr + readlane) warp scan/reduction avoids
+// serialized ds_bpermute_b32 LDS crossbar stalls in radix sort. Supported on gfx10xx/11xx/12xx.
+__device__ __forceinline__ PxU32 hipWarpReduceAdd32(PxU32 val)
+{
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x111, 0xf, 0xf, true); // row_shr:1
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x112, 0xf, 0xf, true); // row_shr:2
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x114, 0xf, 0xf, true); // row_shr:4
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x118, 0xf, 0xf, true); // row_shr:8
+	return __builtin_amdgcn_readlane(val, 15) + __builtin_amdgcn_readlane(val, 31);
+}
+
+__device__ __forceinline__ PxU32 hipWarpInclusiveScanAdd32(PxU32 val, PxU32 laneId)
+{
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x111, 0xf, 0xf, true); // row_shr:1
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x112, 0xf, 0xf, true); // row_shr:2
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x114, 0xf, 0xf, true); // row_shr:4
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x118, 0xf, 0xf, true); // row_shr:8
+	const PxU32 row0Sum = __builtin_amdgcn_readlane(val, 15);
+	if (laneId >= 16u)
+		val += row0Sum;
+	return val;
+}
+
+__device__ __forceinline__ PxU32 hipWarpInclusiveScanAdd16(PxU32 val)
+{
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x111, 0xf, 0xf, true); // row_shr:1
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x112, 0xf, 0xf, true); // row_shr:2
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x114, 0xf, 0xf, true); // row_shr:4
+	val += __builtin_amdgcn_update_dpp(0u, val, 0x118, 0xf, 0xf, true); // row_shr:8
+	return val;
+}
+#endif
+
 
 static __device__ uint4 getRadix(uint4 input, const PxU32 startBit)
 {
@@ -47,6 +81,12 @@ static __device__ PxU32 getRadix(PxU32 input, const PxU32 startBit)
 template <PxU32 WARP_PERBLOCK_SIZE>
 static __device__ PxU32 scanRadixWarps(const PxU32 threadIndexInWarp, PxU32* radixSum, const PxU32 originalVal, const PxU32 value)
 {
+#if defined(__HIPCC__)
+	if (WARP_PERBLOCK_SIZE == 32u)
+		return hipWarpInclusiveScanAdd32(originalVal, threadIndexInWarp) - value;
+	if (WARP_PERBLOCK_SIZE == 16u)
+		return hipWarpInclusiveScanAdd16(originalVal) - value;
+#endif
 	const PxU32 idx = threadIdx.x;
 
 	const PxU32 radixIndex = threadIndexInWarp & (WARP_PERBLOCK_SIZE-1);
@@ -69,6 +109,24 @@ static __device__ PxU32 scanRadixWarps(const PxU32 threadIndexInWarp, PxU32* rad
 template <PxU32 WARP_PERBLOCK_SIZE>
 static __device__ void scanRadixes(const PxU32 warpIndexInBlock, const PxU32 threadIndexInWarp, PxU32* PX_RESTRICT gData, PxU32* PX_RESTRICT sData, PxU32* PX_RESTRICT accumulateBuffer)
 {
+#if defined(__HIPCC__)
+	// Modified for the HIP port: support dynamic gridDim.x <= WARP_SIZE so callers with small key
+	// counts only launch active blocks without colliding in sData or reading past gData.
+	const PxU32 nbBlocks = gridDim.x;
+	for(PxU32 i=warpIndexInBlock; i<RADIX_SIZE; i+=WARP_PERBLOCK_SIZE)
+	{
+		const PxU32 value = (threadIndexInWarp < nbBlocks) ? gData[i*nbBlocks + threadIndexInWarp] : 0u;
+
+		const PxU32 inclusive = hipWarpInclusiveScanAdd32(value, threadIndexInWarp);
+		const PxU32 output = inclusive - value;
+
+		if(threadIndexInWarp < nbBlocks)
+			sData[i*nbBlocks + threadIndexInWarp] = output;
+
+		if(threadIndexInWarp == (WARP_SIZE-1))
+			accumulateBuffer[i] = inclusive;
+	}
+#else
 	for(PxU32 i=warpIndexInBlock; i<RADIX_SIZE; i+=WARP_PERBLOCK_SIZE)
 	{
 
@@ -81,6 +139,7 @@ static __device__ void scanRadixes(const PxU32 warpIndexInBlock, const PxU32 thr
 		if(threadIndexInWarp == (WARP_SIZE-1))
 			accumulateBuffer[i] = output + value;
 	}
+#endif
 }
 
 //there are 256 threads in a block and therefore 8 warp in a block
@@ -150,8 +209,16 @@ __device__ inline void radixSortWarp(const uint4* PX_RESTRICT gInputKeys, const 
 template <PxU32 WARP_PERBLOCK_SIZE>
 __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys, const uint4* PX_RESTRICT gInputRanks, const PxU32 gNumKeys, const PxU32 startBit, PxU32* gRadixCount)
 {
+#if defined(__HIPCC__)
+	// Modified for the HIP port: use gridDim.x (<= 32) and early-exit empty blocks so small-key
+	// sorts do not execute full warp scans and barriers for zero keys.
+	PX_COMPILE_TIME_ASSERT(PxgRadixSortKernelGridDim::RADIX_SORT == 32);
+	const PxU32 nbBlocks = gridDim.x;
+	assert(nbBlocks <= PxgRadixSortKernelGridDim::RADIX_SORT);
+#else
 	const PxU32 nbBlocks = PxgRadixSortKernelGridDim::RADIX_SORT;
 	PX_COMPILE_TIME_ASSERT(nbBlocks == 32);
+#endif
 
 	__shared__ PxU32 sRadixSum[RADIX_SIZE*WARP_PERBLOCK_SIZE];
 
@@ -172,6 +239,21 @@ __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys,
 
 	const PxU32 idx = threadIdx.x;
 
+#if defined(__HIPCC__)
+	const PxU32 blockStride = numIterationPerBlock * blockDim.x;
+	const PxU64 blockStart = PxU64(blockStride) * blockIdx.x;
+	const PxU32 inputKeyIndex = blockStart < numKeys ? PxU32(blockStart) : numKeys;
+	const PxU32 endIndex = PxMin(inputKeyIndex + blockStride, numKeys);
+	const PxU32 count = endIndex - inputKeyIndex;
+
+	if (count == 0)
+	{
+		if (idx < RADIX_SIZE)
+			gRadixCount[blockIdx.x + idx * nbBlocks] = 0;
+		return;
+	}
+#endif
+
 	RadixAccum radixAccum;
 	#pragma unroll
 	for(PxU32 i=0; i< RADIX_ACCUM_SIZE; ++i)
@@ -179,9 +261,11 @@ __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys,
 		radixAccum.radixAccum[i] = 0;
 	}
 
+#if !defined(__HIPCC__)
 	const PxU32 inputKeyIndex = PxMin(numIterationPerBlock * blockIdx.x * blockDim.x, numKeys);
 	const PxU32 endIndex = PxMin(inputKeyIndex + numIterationPerBlock*blockDim.x, numKeys);
 	const PxU32 count = endIndex - inputKeyIndex;
+#endif
 	radixSortWarp(gInputKeys, idx, count, WARP_SIZE*WARP_PERBLOCK_SIZE, startBit, inputKeyIndex, gNumKeys, radixAccum);
 
 	PxU32 accumValue = 0;
@@ -190,9 +274,13 @@ __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys,
 	{
 		const PxU32 accum = radixAccum.radixAccum[i/2];
 
+#if defined(__HIPCC__)
+		const PxU32 val2 = hipWarpReduceAdd32(accum);
+#else
 		const PxU32 val = warpScanAdd<WARP_SIZE>(FULL_MASK, idx, threadIndexInWarp, (PxU32*)NULL, accum, accumValue);
 
 		const PxU32 val2 = __shfl_sync(FULL_MASK, (int)val, (WARP_SIZE - 1));// getLastElementValueInAWarp(val, idx, sData, WARP_SIZE);
+#endif
 
 		if(threadIndexInWarp < 2)
 		{
@@ -206,7 +294,13 @@ __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys,
 	if (warpIndexInBlock < (WARP_PERBLOCK_SIZE/2))
 	{
 		const PxU32 originalValue = sRadixSum[idx];
+#if defined(__HIPCC__)
+		const PxU32 output = (WARP_PERBLOCK_SIZE == 32u)
+			? hipWarpReduceAdd32(originalValue)
+			: scanRadixWarps<WARP_PERBLOCK_SIZE>(threadIndexInWarp, sRadixSum, originalValue, 0);
+#else
 		const PxU32 output = scanRadixWarps<WARP_PERBLOCK_SIZE>(threadIndexInWarp, sRadixSum, originalValue, 0);//output is the value should be in sRadixSum[idx]
+#endif
 
 		if((idx & (WARP_PERBLOCK_SIZE-1)) == (WARP_PERBLOCK_SIZE-1))
 		{
@@ -223,8 +317,16 @@ __device__ inline void radixSortSingleBlock(const uint4* PX_RESTRICT gInputKeys,
 template <PxU32 WARP_PERBLOCK_SIZE>
 __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKeys, const uint4* PX_RESTRICT gInputRanks, const PxU32 gNumOfKeys, const PxU32 startBit, PxU32* gRadixCount, PxU32* gOutputKeys, PxU32* gOutputRanks)
 {
+#if defined(__HIPCC__)
+	// Modified for the HIP port: support dynamic gridDim.x <= 32, early-exit empty blocks, and
+	// bypass global histogram scan when all keys fit in a single block and iteration.
+	PX_COMPILE_TIME_ASSERT(PxgRadixSortKernelGridDim::RADIX_SORT == 32);
+	const PxU32 nbBlocks = gridDim.x;
+	assert(nbBlocks <= PxgRadixSortKernelGridDim::RADIX_SORT);
+#else
 	const PxU32 nbBlocks = PxgRadixSortKernelGridDim::RADIX_SORT;
 	PX_COMPILE_TIME_ASSERT(nbBlocks == 32);
+#endif
 
 	__shared__ PxU32 sRadixSumBetweenBlocks[RADIX_SIZE];//how many 0 before 1
 
@@ -250,6 +352,35 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 	//This identifies which thread within a warp a specific thread is
 	const PxU32 threadIndexInWarp = threadIdx.x&(WARP_SIZE-1);
 
+#if defined(__HIPCC__)
+	const PxU32 totalBlockRequired = (numKeys + (blockDim.x-1))/ blockDim.x;
+
+	const PxU32 numIterationPerBlock = (totalBlockRequired + (nbBlocks-1))/ nbBlocks;
+
+	const PxU64 blockStart = PxU64(numIterationPerBlock) * blockIdx.x * blockDim.x;
+	if (numIterationPerBlock == 0 || blockStart >= numKeys)
+		return;
+
+	const bool singleBlockSingleIter = (nbBlocks == 1u && numIterationPerBlock == 1u);
+
+	if (!singleBlockSingleIter)
+	{
+		scanRadixes<WARP_PERBLOCK_SIZE>(warpIndexInBlock, threadIndexInWarp, gRadixCount, sRadixCountBetweenBlocks, sRadixSumBetweenBlocks);
+
+		__syncthreads();
+
+		//accumulate total numbers of each radix in each warp inside the same block
+		if(idx < RADIX_SIZE)
+		{
+			const PxU32 value = sRadixSumBetweenBlocks[idx];
+
+			const PxU32 output = hipWarpInclusiveScanAdd16(value) - value;
+			sRadixSumBetweenBlocks[idx] = output + sRadixCountBetweenBlocks[idx * nbBlocks + blockIdx.x];
+		}
+
+		__syncthreads();
+	}
+#else
 	scanRadixes<WARP_PERBLOCK_SIZE>(warpIndexInBlock, threadIndexInWarp, gRadixCount, sRadixCountBetweenBlocks, sRadixSumBetweenBlocks);
 
 	__syncthreads();
@@ -269,6 +400,7 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 	const PxU32 totalBlockRequired = (numKeys + (blockDim.x-1))/ blockDim.x;
 
 	const PxU32 numIterationPerBlock = (totalBlockRequired + (nbBlocks-1))/ nbBlocks;
+#endif
 
 	for(PxU32 i=0; i<numIterationPerBlock; ++i)
 	{
@@ -306,9 +438,15 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 			accum += (1u << ((radix.z - i) << 3));
 			accum += (1u << ((radix.w - i) << 3));
 
+#if defined(__HIPCC__)
+			PxU32 val = hipWarpInclusiveScanAdd32(accum, threadIndexInWarp);
+
+			const PxU32 val2 = __builtin_amdgcn_readlane(val, WARP_SIZE - 1);
+#else
 			PxU32 val = warpScanAdd<WARP_SIZE, PxU32>(FULL_MASK, idx, threadIndexInWarp, sBuckets, accum, 0);
 
 			const PxU32 val2 = __shfl_sync(FULL_MASK, (int)val, (WARP_SIZE - 1)); //getLastElementValueInAWarp(val, idx, sBuckets, WARP_SIZE);
+#endif
 
 			if(threadIndexInWarp < 4)
 			{
@@ -353,6 +491,14 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 
 		__syncthreads();
 
+#if defined(__HIPCC__)
+		if(idx < RADIX_SIZE)
+		{
+			const PxU32 value = sRadixSum[idx*WARP_PERBLOCK_SIZE+(WARP_PERBLOCK_SIZE-1)] + lastRadixSum;
+			sRadixCount[idx] = value;
+			sRadixSumSum[idx] = hipWarpInclusiveScanAdd16(value) - value;
+		}
+#else
 		unsigned mask_idx = __ballot_sync(FULL_MASK, idx < RADIX_SIZE);
 		if(idx < RADIX_SIZE)
 		{
@@ -363,6 +509,7 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 
 			warpScanAddWriteToSharedMem<RADIX_SIZE>(mask_idx, idx, threadIndexInWarp, sRadixSumSum, value, value);
 		}
+#endif
 		__syncthreads();
 
 		
@@ -373,8 +520,13 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 		
 		__syncthreads();
 
+#if defined(__HIPCC__)
+		if(!singleBlockSingleIter && idx < RADIX_SIZE)
+			sRadixSumSum[idx] = sRadixSumBetweenBlocks[idx] - sRadixSumSum[idx];
+#else
 		if(idx < RADIX_SIZE)
 			sRadixSumSum[idx] = sRadixSumBetweenBlocks[idx] - sRadixSumSum[idx];
+#endif
 
 		if(inputKeyIndex < numKeys)
 		{
@@ -404,6 +556,17 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 			//const PxU32 keysToProcess = min(WARP_SIZE*WARP_PERBLOCK_SIZE*4, (numKeys - baseInputKeyIndex)*4);
 			const PxU32 keysToProcess = min(WARP_SIZE*WARP_PERBLOCK_SIZE * 4, (gNumOfKeys - baseInputKeyIndex*4));
 
+#if defined(__HIPCC__)
+			if (singleBlockSingleIter)
+			{
+				for(PxU32 a = idx; a < keysToProcess; a += blockDim.x)
+				{
+					gOutputKeys[a] = sKeys[a];
+					gOutputRanks[a] = sRanks[a];
+				}
+			}
+			else
+#endif
 			for(PxU32 a = idx; a < keysToProcess; a += blockDim.x)
 			{
 				const PxU32 key = sKeys[a];
@@ -415,12 +578,24 @@ __device__ inline void radixSortCalculateRanks(const uint4* PX_RESTRICT gInputKe
 			}
 		}
 
+#if defined(__HIPCC__)
+		if (!singleBlockSingleIter)
+		{
+			__syncthreads();
+
+			if(idx < RADIX_SIZE)
+			{
+				sRadixSumBetweenBlocks[idx]+=sRadixCount[idx];
+			}
+		}
+#else
 		__syncthreads();
 
 		if(idx < RADIX_SIZE)
 		{
 			sRadixSumBetweenBlocks[idx]+=sRadixCount[idx];
 		}
+#endif
 	}
 }
 

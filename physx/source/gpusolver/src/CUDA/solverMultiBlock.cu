@@ -805,7 +805,13 @@ extern "C" __global__ void computeAverageSolverBodyVelocity(
 	}
 }
 
-extern "C" __global__ void propagateSolverBodyVelocity(
+extern "C" __global__
+#if defined(__HIPCC__)
+// Modified for the HIP port: bound workgroup size to the actual 256-thread launch so LLVM
+// does not promote per-thread allocas into 28 KB of LDS for a default 1024-thread block.
+__launch_bounds__(PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY)
+#endif
+void propagateSolverBodyVelocity(
 	const PxgSolverCoreDesc* solverDesc,
 	const PxgSolverSharedDesc<IterativeSolveData>* sharedDesc)
 {

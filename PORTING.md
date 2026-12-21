@@ -10,7 +10,7 @@ assumed. Claims are tagged **[ran]** (executed on the test machine and observed)
 
 The port is unofficial and is not affiliated with NVIDIA or AMD.
 
-Last updated: 2026-12-17.
+Last updated: 2026-12-21.
 
 ## 1. Status
 
@@ -260,7 +260,7 @@ Goal: NVIDIA's sources stay close to untouched, so the port can follow upstream 
    `PX_HIP_ARCHITECTURES` picks GPU targets; default is whatever `rocminfo` finds. **[ran]**
 7. **HIPIFY is not used.** It rewrites sources, the opposite of the goal.
 
-The port so far: 50 upstream files modified (16 in `physx/`, 31 in `ovphysx/`, plus
+The port so far: 59 upstream files modified (25 in `physx/`, 31 in `ovphysx/`, plus
 `README.md`, `CONTRIBUTING.md` and `SECURITY.md`) and 1 added (`linux-clang-hip.xml`),
 everything else new under `hip/` (section 10).
 
@@ -501,8 +501,14 @@ toolkit on the test machine). **[assumed intact]**
 | `physx/source/cudamanager/src/CudaKernelWrangler.cpp` | kernel lookup per module; nvcc registration hooks excluded |
 | `physx/source/physx/src/gpu/PxPhysXGpuModuleLoader.cpp` | no `libcuda.so.1` preload under HIP |
 | `physx/source/gpucommon/src/CUDA/atomic.cuh` | `PxRedAddGlobal`: `atomicAdd` instead of PTX `red.global.add.f32` |
+| `physx/source/gpucommon/src/CUDA/RadixSort.cuh` | dynamic `gridDim.x <= 32`, empty-block early exit, single-block histogram bypass, and wave32 RDNA DPP warp scans/reductions under `__HIPCC__` |
+| `physx/source/gpubroadphase/src/PxgCudaBroadPhaseSap.cpp` | launch only active radix-sort blocks (`<= 32`) and skip global histogram pass for single-block key counts under `PX_GPU_BACKEND_HIP` |
 | `physx/source/gpunarrowphase/src/CUDA/convexMeshMidphase.cu` | 5 PTX `bar.sync N` barriers become `__syncthreads()` |
+| `physx/source/gpunarrowphase/src/CUDA/cudaBox.cu` | `__launch_bounds__(64)` on `boxBoxNphase_Kernel` under `__HIPCC__` to avoid 49 KB alloca-to-LDS promotion |
 | `physx/source/gpunarrowphase/src/CUDA/warpHelpers.cuh` | 2 PTX predicated warp-scan steps rewritten with `__shfl_up_sync` |
+| `physx/source/gpusolver/src/CUDA/constraintBlockPrep.cu`, `constraintBlockPrepTGS.cu` | `__launch_bounds__(64, 1)` on contact constraint block prep kernels under `__HIPCC__` to avoid 128-VGPR scratch spills |
+| `physx/source/gpusolver/src/CUDA/solverMultiBlock.cu`, `solverMultiBlockTGS.cu` | `__launch_bounds__(256)` on `propagateSolverBodyVelocity` and `writebackBlocksTGS` under `__HIPCC__` to prevent alloca-to-LDS bloat |
+| `physx/source/gpusolver/src/PxgCudaSolverCore.cpp`, `PxgTGSCudaSolverCore.cpp` | size solver velocity/gravity grids from `mSolverCoreDesc->numSlabs` thread stride instead of fixed `32 * bodyCount` under `PX_GPU_BACKEND_HIP` |
 | `ovphysx/CMakeLists.txt` | link `hip::amdhip64` and define `PX_GPU_BACKEND_HIP` under HIP |
 | `ovphysx/cmake/CompilerDefaults.cmake` | respect `OVPHYSX_WARNINGS_AS_ERRORS` option |
 | `ovphysx/ovruntime/CMakeLists.txt` | `PX_GPU_BACKEND=HIP`, unset `CUDA_DIR`, respect `OVPHYSX_WARNINGS_AS_ERRORS` |

@@ -1076,7 +1076,13 @@ __device__ PxU32 doBoxBoxGenerateContacts(const PxVec3& box0Extent, const PxVec3
 
 // Box vs box collision detection.
 // We assume a launch config such that 4 threads check one box-box pair together.
-extern "C" __global__ void boxBoxNphase_Kernel(
+extern "C" __global__
+#if defined(__HIPCC__)
+// Modified for the HIP port: bound workgroup size to the actual 64-thread launch so LLVM
+// does not promote per-thread allocas into 49 KB of LDS for a default 1024-thread block.
+__launch_bounds__(64)
+#endif
+void boxBoxNphase_Kernel(
 	PxU32 numTests,
 	const PxgContactManagerInput* PX_RESTRICT cmInputs,
 	PxsContactManagerOutput* PX_RESTRICT cmOutputs,

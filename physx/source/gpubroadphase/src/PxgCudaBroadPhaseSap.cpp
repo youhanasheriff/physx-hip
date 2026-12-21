@@ -612,6 +612,19 @@ void PxgCudaBroadPhaseSap::runRadixSort(const PxU32 numOfKeys, CUdeviceptr radix
 {
 	PX_PROFILE_ZONE("PxgCudaBroadPhaseSap.runRadixSort", mContextID);
 
+#if PX_GPU_BACKEND_HIP
+	// Modified for the HIP port: launch only the active radix-sort blocks needed for numOfKeys
+	// (capped at RADIX_SORT = 32) and skip the global block-histogram pass when all keys fit in
+	// a single block.
+	if (numOfKeys == 0)
+		return;
+
+	const PxU32 numUint4 = (numOfKeys + 3u) / 4u;
+	const PxU32 totalBlocksRequired = (numUint4 + PxgRadixSortKernelBlockDim::RADIX_SORT - 1u) / PxgRadixSortKernelBlockDim::RADIX_SORT;
+	const PxU32 activeBlocks = PxMin(totalBlocksRequired, PxU32(PxgRadixSortKernelGridDim::RADIX_SORT));
+	const bool singleBlock = (totalBlocksRequired == 1u);
+#endif
+
 	PxU32 startBit = 0;
 	const PxU32 numPass = 8;
 
@@ -623,8 +636,14 @@ void PxgCudaBroadPhaseSap::runRadixSort(const PxU32 numOfKeys, CUdeviceptr radix
 
 		KERNEL_PARAM_TYPE kernelParams[] = { CUDA_KERNEL_PARAM(rsDesc), CUDA_KERNEL_PARAM(numOfKeys), CUDA_KERNEL_PARAM(startBit) };
 
+#if PX_GPU_BACKEND_HIP
+		if (!singleBlock)
+			_launch<GPU_BP_DEBUG>(PROLOG, PxgKernelIds::RS_MULTIBLOCK_COUNT, activeBlocks, 3, 1, PxgRadixSortKernelBlockDim::RADIX_SORT, 1, 1, 0, EPILOG);
+		_launch<GPU_BP_DEBUG>(PROLOG, PxgKernelIds::RS_CALCULATERANKS_MULTIBLOCK_COUNT, activeBlocks, 3, 1, PxgRadixSortKernelBlockDim::RADIX_SORT, 1, 1, 0, EPILOG);
+#else
 		_launch<GPU_BP_DEBUG>(PROLOG, PxgKernelIds::RS_MULTIBLOCK_COUNT, PxgRadixSortKernelGridDim::RADIX_SORT, 3, 1, PxgRadixSortKernelBlockDim::RADIX_SORT, 1, 1, 0, EPILOG);
 		_launch<GPU_BP_DEBUG>(PROLOG, PxgKernelIds::RS_CALCULATERANKS_MULTIBLOCK_COUNT, PxgRadixSortKernelGridDim::RADIX_SORT, 3, 1, PxgRadixSortKernelBlockDim::RADIX_SORT, 1, 1, 0, EPILOG);
+#endif
 
 		startBit+=4;
 	}

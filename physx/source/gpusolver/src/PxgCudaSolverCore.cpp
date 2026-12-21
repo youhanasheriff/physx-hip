@@ -47,6 +47,25 @@
 
 using namespace physx;
 
+#if PX_GPU_BACKEND_HIP
+// Modified for the HIP port: match the device kernel's exact per-body thread stride derived from
+// numSlabs instead of always launching 32 threads per body.
+static PX_FORCE_INLINE PxU32 computeHipSolverThreadsPerBody(PxU32 numSlabs)
+{
+	if (numSlabs == 0)
+		return 32u;
+	if (numSlabs == 1)
+		return 1u;
+	PxU32 p = numSlabs - 1u;
+	p |= p >> 1;
+	p |= p >> 2;
+	p |= p >> 4;
+	p |= p >> 8;
+	p |= p >> 16;
+	return PxMin(p + 1u, 32u);
+}
+#endif
+
 PxgCudaSolverCore::PxgCudaSolverCore(PxgCudaKernelWranglerManager* gpuKernelWrangler, PxCudaContextManager* cudaContextManager, 
 	PxgGpuContext* dynamicContext, PxgAllocatorDesc& allocDesc, const PxGpuDynamicsMemoryConfig& init, const bool frictionEveryIteration) :
 	PxgSolverCore(gpuKernelWrangler, cudaContextManager, dynamicContext, allocDesc),
@@ -1190,7 +1209,11 @@ void PxgCudaSolverCore::solvePartitions(PxgIslandContext* islandContexts, Cm::Pi
 
 	// we need to kick off a kernel to average velocity for the same body but in different partitions
 	{
+#if PX_GPU_BACKEND_HIP
+		const PxU32 nbThreadsRequired = computeHipSolverThreadsPerBody(mSolverCoreDesc->numSlabs) * context.mBodyCount;
+#else
 		const PxU32 nbThreadsRequired = 32 * context.mBodyCount;
+#endif
 		const PxU32 nbBlocksRequired = (nbThreadsRequired + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) /
 			PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
 
@@ -1371,7 +1394,11 @@ void PxgCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* islandC
 				}
 			}
 
+#if PX_GPU_BACKEND_HIP
+			const PxU32 nbBlocksRequired = (context.mBodyCount * computeHipSolverThreadsPerBody(mSolverCoreDesc->numSlabs) + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
+#else
 			const PxU32 nbBlocksRequired = (context.mBodyCount * 32 + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
+#endif
 			if (nbBlocksRequired)
 			{
 				CUresult result = mCudaContext->launchKernel(propagateVelocitiesFunction, nbBlocksRequired, 1, 1, PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY, 1, 1, 0, mStream, defaultKernelParams, sizeof(defaultKernelParams), 0, PX_FL);
@@ -1542,7 +1569,11 @@ void PxgCudaSolverCore::solveContactMultiBlockParallel(PxgIslandContext* islandC
 			//solver. Note that this is *not required* for the last velocity iteration
 			if ((context.mNumVelocityIterations - b) != 1)
 			{
+#if PX_GPU_BACKEND_HIP
+				const PxU32 nbBlocksRequired = (context.mBodyCount * computeHipSolverThreadsPerBody(mSolverCoreDesc->numSlabs) + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
+#else
 				const PxU32 nbBlocksRequired = (context.mBodyCount * 32 + PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY - 1) / PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY;
+#endif
 				if (nbBlocksRequired)
 				{
 					CUresult result = mCudaContext->launchKernel(propagateVelocitiesFunction, nbBlocksRequired, 1, 1, PxgKernelBlockDim::COMPUTE_BODIES_AVERAGE_VELOCITY, 1, 1, 0, mStream, defaultKernelParams, sizeof(defaultKernelParams), 0, PX_FL);

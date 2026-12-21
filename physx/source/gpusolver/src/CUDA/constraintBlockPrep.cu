@@ -180,7 +180,13 @@ extern "C" __global__ void jointConstraintBlockPrepareParallelLaunch(
 	}
 }
 
-extern "C" __global__ void contactConstraintBlockPrepareParallelLaunch(
+extern "C" __global__
+#if defined(__HIPCC__)
+// Modified for the HIP port: bound workgroup size to the actual 64-thread launch so LLVM avoids
+// forcing 128-VGPR spills to scratch memory.
+__launch_bounds__(PxgKernelBlockDim::CONSTRAINT_PREPARE_BLOCK_PARALLEL, 1)
+#endif
+void contactConstraintBlockPrepareParallelLaunch(
 	PxgConstraintPrepareDesc* constraintPrepDesc,
 	PxgSolverSharedDesc<IterativeSolveData>* sharedDesc)
 {
